@@ -722,6 +722,14 @@ struct GlmDflash::Impl {
 
 GlmDflash::GlmDflash() : d_(new Impl) {}
 
+static bool dflash_gpu_stage() {
+    static const bool on = [] {
+        const char* v = getenv("MAYA_GLM_DFLASH_GPU_STAGE");
+        return v != nullptr && std::atoi(v) != 0;
+    }();
+    return on;
+}
+
 GlmDflash::~GlmDflash() {
     if (!d_) return;
     int cur = 0;
@@ -732,7 +740,10 @@ GlmDflash::~GlmDflash() {
     if (d_->Kr) cudaFree(d_->Kr);
     if (d_->Vr) cudaFree(d_->Vr);
     if (d_->kv_pos) cudaFree(d_->kv_pos);
-    if (d_->stage) cudaFreeHost(d_->stage);
+    if (d_->stage) {
+        if (dflash_gpu_stage()) cudaFree(d_->stage);
+        else cudaFreeHost(d_->stage);
+    }
     if (d_->tok_h) cudaFreeHost(d_->tok_h);
     if (d_->conf_h) cudaFreeHost(d_->conf_h);
     if (d_->emb_h) cudaFreeHost(d_->emb_h);
@@ -777,7 +788,8 @@ const std::vector<int>& GlmDflash::target_layers() const { return d_->tl; }
 size_t GlmDflash::bytes() const {
     const Impl& m = *d_;
     return m.arena_bytes + m.buf_bytes + (size_t) 2 * m.n_layer * m.ring * m.n_kv * kHeadDim * sizeof(__half) +
-           (size_t) m.ring * sizeof(long long);
+           (size_t) m.ring * sizeof(long long) +
+           (dflash_gpu_stage() ? (size_t) m.ring * m.K * m.E * sizeof(float) : 0u);
 }
 
 std::string GlmDflash::describe() const {
@@ -1035,7 +1047,10 @@ bool GlmDflash::load(const std::string& path, int dev, std::string& err) {
         err = "glm dflash: the buffers overflowed their estimate";
         return false;
     }
-    if (!ck(cudaHostAlloc((void**) &m.stage, (size_t) m.ring * KE * f4, cudaHostAllocPortable), "the staging", err) ||
+    const cudaError_t st_e = dflash_gpu_stage()
+        ? cudaMalloc((void**) &m.stage, (size_t) m.ring * KE * f4)
+        : cudaHostAlloc((void**) &m.stage, (size_t) m.ring * KE * f4, cudaHostAllocPortable);
+    if (!ck(st_e, "the staging", err) ||
         !ck(cudaHostAlloc((void**) &m.tok_h, (size_t) B * sizeof(int), cudaHostAllocPortable), "pinned", err) ||
         !ck(cudaHostAlloc((void**) &m.conf_h, (size_t) B * f4, cudaHostAllocPortable), "pinned", err) ||
         !ck(cudaHostAlloc((void**) &m.emb_h, (size_t) B * m.E * f4, cudaHostAllocPortable), "pinned", err))
@@ -1069,6 +1084,7 @@ bool GlmDflash::bind(int target_embd, int target_vocab, int target_layers, std::
 }
 
 int GlmDflash::ring_size() const { return d_->ring; }
+bool GlmDflash::stage_on_device() const { return dflash_gpu_stage(); }
 size_t GlmDflash::stage_pitch() const { return (size_t) d_->K * d_->E * sizeof(float); }
 
 float* GlmDflash::stage_row(int64_t p, int k) const {
@@ -1189,7 +1205,7 @@ bool GlmDflash::inject(int64_t lo, int64_t hi, cudaStream_t s, std::string& err)
             const size_t sl = (size_t) ((p0 + i) % m.ring);
             const int len = (int) std::min<int64_t>(n - i, (int64_t) m.ring - (int64_t) sl);
             if (!ck(cudaMemcpyAsync(m.feat + (size_t) i * KE, m.stage + sl * KE, (size_t) len * KE * sizeof(float),
-                                    cudaMemcpyHostToDevice, s),
+                                    dflash_gpu_stage() ? cudaMemcpyDeviceToDevice : cudaMemcpyHostToDevice, s),
                     "staging upload", err))
                 return false;
             i += len;
@@ -1705,7 +1721,7 @@ void Glm5Model::dflash_capture(int il, const float* R, int n, int64_t p0, float*
             const int len = (int) std::min<int64_t>(m - i, (int64_t) ring - p % ring);
             cudaMemcpy2DAsync(cap_d_->stage_row(p, k), (size_t) cap_d_->stage_pitch(), scratch + (size_t) i * E,
                               (size_t) E * sizeof(float), (size_t) E * sizeof(float), (size_t) len,
-                              cudaMemcpyDeviceToHost, s);
+                              dflash_gpu_stage() ? cudaMemcpyDefault : cudaMemcpyDeviceToHost, s);
             for (int j = 0; j < len; ++j) cap_d_->staged(p + j, k);
             i += len;
         }
@@ -2008,14 +2024,17 @@ bool Glm5Model::decode_dflash(maya::kernels::SamplerParams& sp, int64_t max_new,
             ++produced;
             // (the kept draft, through forced() as every emitted token: --spec-follow's continuation moves on and
             //  counts the model's own pick here)
-            more = emit(forced(out[(size_t) kept])) && produced < max_new;
-            if (!more || force_tok_ >= 0) {
+            const int tok_k = forced(out[(size_t) kept]);
+            last_tok_ = tok_k;
+            more = emit(tok_k) && produced < max_new;
+            if (!more) break;
+            if (force_tok_ >= 0) {
                 ++kept;
                 break;
             }
         }
         const int keep = 1 + kept;
-        const int y2 = forced(out[(size_t) keep - 1]);
+        const int y2 = more ? forced(out[(size_t) keep - 1]) : -1;
         if (pipe && more && ahead_on) {   // the next round's injection and draft (see ahead)
             const int64_t N2 = N + keep;
             const int room2 = (int) std::min<int64_t>(n_max, max_ctx_ - N2 - 1);

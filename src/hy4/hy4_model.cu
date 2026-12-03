@@ -29,6 +29,7 @@
 #include "../core/vram_late.hpp"   // (#1026: the reserve held for the whole run)
 
 #include <atomic>
+#include <limits>
 #include <cublas_v2.h>
 #if defined(__linux__)
 #include <unistd.h>
@@ -46,6 +47,7 @@
 #include <ctime>
 #include <array>
 #include <fstream>
+#include <filesystem>
 #include <map>
 #include <numeric>
 #include <mutex>
@@ -396,6 +398,11 @@ struct Layer {
     float* pooled = nullptr;     // the indexer's pooled keys [max_ctx / kpool][ix_dim]
     float* ivg = nullptr;        // ... and each position's value | gate [ring][2 ix_dim]
     size_t bytes = 0;            // (the plan: its VRAM)
+    // HY4_KV_GROW (Impl::grow_set): the latent cache and the VRAM experts in one allocation, the cache first - its
+    // rows past the positions in use lend the room of grow_k more expert slots, just below `experts` (slots 0 ..
+    // grow_k - 1 of the layer's, the others numbered after them)
+    uint8_t* grow_buf = nullptr;
+    int grow_k = 0;
 };
 
 struct Gpu {
@@ -1821,7 +1828,7 @@ struct Model::Impl {
     static constexpr int kStage = 128;   // (a prompt's streamed experts a pass)
     static constexpr int kPs = 96;       // (HY4_PSTREAM: experts a pass, at most - its second buffer's slots)
     char ps_route[160] = {0};           // (its INFO line about the route)
-    bool ps_want = [] { const char* v = std::getenv("HY4_PSTREAM"); return v && std::atoi(v) != 0; }();
+    bool ps_want = [] { const char* v = std::getenv("HY4_PSTREAM"); return v && std::atoi(v) != 0; }();   // (off; =1: on)
     int stage_slots() const { return kStage + (ps_want ? kPs : 0); }
     // tensor parallel with the CPU lane: a prompt chunk of this many rows or more has every member send its share of
     // the experts no member holds to its own GPU (kShareThreads copy a member's pass into its bounce); a shorter one
@@ -2060,7 +2067,15 @@ struct Model::Impl {
     bool mtp_room = false;
     bool mtp_counted() const { return mtp_room && g.n_mtp > 0; }
     double mtp_plan_bytes() const {
-        return mtp_counted() ? (double) layer_bytes(g.n_layer) * 0.56 + mtp_rows_bytes(Tc, g.n_embd) : 0;
+        if (!mtp_counted()) return 0;
+        // (its tensors already quantized in the file load as they are - mat() rounds BF16 ones only: their whole size,
+        //  hy4_plan.hpp's mtp_block_bytes, #1295)
+        double kept = 0;
+        const std::string pre = "blk." + std::to_string(g.n_layer) + ".";
+        for (const auto& [n, t] : pk.t)
+            if (n.compare(0, pre.size(), pre) == 0 && t.type != "BF16" && t.type != "F32" && t.type != "F16")
+                kept += (double) t.bytes + 256;
+        return mtp_block_bytes((double) layer_bytes(g.n_layer), kept) + mtp_rows_bytes(Tc, g.n_embd);
     }
     // the drafters' room on the head's GPU: one drafter at a time (--mtp or --dfly2), so the larger of the two the plan
     // counts - with either of them on, or none, the plan is the same
@@ -3595,9 +3610,17 @@ struct Model::Impl {
             std::sort(res.begin(), res.end());
             for (int s2 = 0; s2 < l.n_res; ++s2) l.slot_of[(size_t) res[(size_t) s2]] = s2;
             VPart vpool(l.mtp ? kVDrafter : kVPool);
-            if (!gp.alloc(l.experts, l.blob * (size_t) std::max(1, l.n_res), err) ||
-                !gp.alloc(l.slot_d, (size_t) g.n_expert, err))
+            if (grow_wanted() && N == 1 && !l.mtp && l.ix && !l.dense && l.n_res < g.n_expert) {
+                // (HY4_KV_GROW: the cache's rows and the experts in one allocation - caches() takes its first part)
+                const size_t kvb = (size_t) o.max_ctx * kv_rb();
+                if (!gp.alloc(l.grow_buf, kvb + l.blob * (size_t) std::max(1, l.n_res), err) ||
+                    !gp.alloc(l.slot_d, (size_t) g.n_expert, err))
+                    return false;
+                l.experts = l.grow_buf + kvb;
+            } else if (!gp.alloc(l.experts, l.blob * (size_t) std::max(1, l.n_res), err) ||
+                       !gp.alloc(l.slot_d, (size_t) g.n_expert, err)) {
                 return false;
+            }
             CK(cudaMemcpy(l.slot_d, l.slot_of.data(), sizeof(int) * g.n_expert, cudaMemcpyHostToDevice));
             const uint8_t *sg = pk.data(*tg), *su = pk.data(*tu), *sd = pk.data(*td);
             if (l.partial()) {   // (the CPU lane reads the others where they lie)
@@ -3694,7 +3717,8 @@ struct Model::Impl {
             }
         } else {
             l.ring = 0;
-            if (!gp.alloc(l.kv, (size_t) o.max_ctx * kv_rb() / 2, err) ||
+            if (l.grow_buf != nullptr) l.kv = (uint16_t*) l.grow_buf;   // (HY4_KV_GROW: load_layer's allocation)
+            if ((l.grow_buf == nullptr && !gp.alloc(l.kv, (size_t) o.max_ctx * kv_rb() / 2, err)) ||
                 !gp.alloc(l.pooled, (size_t) (o.max_ctx / g.ix_kpool + 1) * g.ix_dim * pool_b() / 4, err) ||
                 !gp.alloc(l.ivg, (size_t) ring * 2 * g.ix_dim * pool_b() / 4, err))
                 return false;
@@ -6386,7 +6410,7 @@ struct Model::Impl {
     }
     static const char* fetch_name(int mode) { return mode == 1 ? "gpu" : mode == 2 ? "mix" : "lane"; }
     // auto with copies and no verdict: Model::load measures after the warm-up
-    // HY4_PSTREAM (off by default): a prompt chunk's experts outside VRAM streamed from pinned RAM copies in
+    // HY4_PSTREAM (off by default, =1: on): a prompt chunk's experts outside VRAM streamed from pinned RAM copies in
     // passes, two staging buffers: a pass is copied (a stream of its own) while the pass before it runs, and the next
     // layer's first pass while this layer's last one and its attention do
     struct PStream {
@@ -7036,6 +7060,107 @@ struct Model::Impl {
         for (int i = 0; i < T * g.n_used; ++i) ++c[shost().h_ids[i]];
     }
 
+    // HY4_KV_GROW (opt-in, HY4_KV_GROW=1; one GPU, the latent cache in VRAM - no KV streaming -, no GPU fetch): an
+    // indexed layer's latent cache is allocated for the whole context (--max-context), but a conversation uses its first
+    // `end` positions.  The rest lends its room to more of the layer's routed experts: the cache and the VRAM experts
+    // are one allocation, the cache first, and grow_k slots just below the experts' own live in the cache's tail - the
+    // experts' base moved down by grow_k blobs, the slots renumbered (the experts already in VRAM keep their bytes and
+    // addresses).  Between answers (idle) the room past end + kGrowRoom positions takes the layer's most routed experts
+    // of the CPU lane (HY4_HOT's scores); a window that would write a row inside the lent room first gives slots back
+    // (their experts to the CPU lane again - no copies, the slot tables only), so the cache holds every position as
+    // before.  The experts in VRAM change between answers only, as HY4_HOT's: an answer runs on one placement.
+    static constexpr int64_t kGrowRoom = 16384, kGrowStep = 8192;
+    int64_t grow_cap = std::numeric_limits<int64_t>::max();   // (positions every growing layer's cache holds: none lent yet)
+    int64_t grow_lent = 0, grow_back = 0, grow_moves = 0;
+    int grow_said = 0;
+    bool grow_wanted() const {
+        const char* e = std::getenv("HY4_KV_GROW");
+        return e && *e && std::atoi(e) != 0 && G.size() == 1 && tp <= 1 && kv_res() == 0 && !o.trial;
+    }
+    bool grow_any() const {
+        for (const Layer& l : L)
+            if (l.grow_buf != nullptr) return true;
+        return false;
+    }
+    // every growing layer's cache to hold `cap` positions at least (and no more than it must: the rest lent) - slots
+    // given back first where the cap rises, the most routed lane experts copied in where it falls
+    bool grow_set(int64_t cap, std::string& err) {
+        cap = std::min<int64_t>(std::max<int64_t>(cap, 0), o.max_ctx);
+        if (fx.mode != 0) return true;   // (the GPU fetch owns the slots)
+        const size_t kvb = (size_t) o.max_ctx * kv_rb();
+        int64_t held = o.max_ctx;
+        for (Layer& l : L) {
+            if (l.grow_buf == nullptr) continue;
+            Gpu& gp = G[(size_t) l.gpu];
+            const int want = cap >= o.max_ctx ? 0 : (int) std::min<size_t>((kvb - (size_t) cap * kv_rb()) / l.blob,
+                                                                          (size_t) (g.n_expert - (l.n_res - l.grow_k)));
+            if (want < l.grow_k) {   // (the lowest slots - the cache's next rows - back to the CPU lane)
+                const int d = l.grow_k - want;
+                for (int e = 0; e < g.n_expert; ++e) {
+                    int& sl = l.slot_of[(size_t) e];
+                    if (sl >= 0) sl = sl < d ? -1 : sl - d;
+                }
+                l.experts += (size_t) d * l.blob;
+                l.n_res -= d;
+                l.grow_k = want;
+                grow_back += d;
+                CK(cudaMemcpyAsync(l.slot_d, l.slot_of.data(), sizeof(int) * g.n_expert, cudaMemcpyHostToDevice, gp.s));
+            } else if (want > l.grow_k && sh[0].h_stage != nullptr) {   // (the lane's most routed ones into new lowest slots)
+                const float* sc = hot.score.size() >= (size_t) (l.il + 1) * g.n_expert
+                                      ? hot.score.data() + (size_t) l.il * g.n_expert : nullptr;
+                std::vector<int> cand;
+                for (int e = 0; e < g.n_expert; ++e)
+                    if (l.slot_of[(size_t) e] < 0) cand.push_back(e);
+                if (sc) std::stable_sort(cand.begin(), cand.end(), [&](int a, int b) { return sc[a] > sc[b]; });
+                const int a = std::min<int>(want - l.grow_k, (int) cand.size());
+                if (a <= 0) continue;
+                CK(cudaSetDevice(gp.dev));
+                uint8_t* base = l.experts - (size_t) a * l.blob;
+                for (int b0 = 0; b0 < a; b0 += kStage) {   // (the new slots' bytes first; the tables after)
+                    const int nb = std::min<int>(kStage, a - b0);
+                    auto gather = [&](int it) {
+                        const int i = it / 3, role = it % 3;
+                        const size_t e = (size_t) cand[(size_t) (b0 + i)];
+                        uint8_t* dst = sh[0].h_stage + (size_t) i * stage_blob + l.tr[role];
+                        const uint8_t* src = role == 0 ? l.cex.G(e) : role == 1 ? l.cex.U(e) : l.cex.D(e);
+                        std::memcpy(dst, src, role == 2 ? l.cex.d_stride : l.cex.g_stride);
+                    };
+                    if (lane && nb >= 2) lane->parallel_for(nb * 3, gather);
+                    else
+                        for (int it = 0; it < nb * 3; ++it) gather(it);
+                    for (int i = 0; i < nb; ++i)
+                        CK(cudaMemcpyAsync(base + (size_t) (b0 + i) * l.blob, sh[0].h_stage + (size_t) i * stage_blob,
+                                           l.tr[2] + l.cex.d_stride, cudaMemcpyHostToDevice, gp.s));
+                    CK(cudaStreamSynchronize(gp.s));   // (the staging blobs taken before they are reused)
+                }
+                for (int e = 0; e < g.n_expert; ++e) {
+                    int& sl = l.slot_of[(size_t) e];
+                    if (sl >= 0) sl += a;
+                }
+                for (int i = 0; i < a; ++i) l.slot_of[(size_t) cand[(size_t) i]] = i;
+                l.experts = base;
+                l.n_res += a;
+                l.grow_k += a;
+                grow_lent += a;
+                CK(cudaMemcpyAsync(l.slot_d, l.slot_of.data(), sizeof(int) * g.n_expert, cudaMemcpyHostToDevice, gp.s));
+            }
+            held = std::min<int64_t>(held, (int64_t) ((kvb - (size_t) l.grow_k * l.blob) / kv_rb()));
+        }
+        int lent = 0;
+        for (const Layer& l : L) lent += l.grow_k;
+        if (lent != grow_said)
+            std::fprintf(stderr, "maya-hy4: HY4_KV_GROW: %d more routed experts in VRAM, in the latent cache's room past "
+                         "%lld positions\n", lent, (long long) held);
+        grow_said = lent;
+        grow_cap = held;
+        ++grow_moves;
+        return true;
+    }
+    // a window writes rows p0 .. p1 - 1: the lent room given back first where they reach it
+    bool grow_fit(int64_t p1, std::string& err) {
+        if (p1 <= grow_cap) return true;
+        return grow_set(std::min<int64_t>(o.max_ctx, (p1 + kGrowStep - 1) / kGrowStep * kGrowStep + kGrowStep), err);
+    }
     // HY4_HOT (see Hot): its settings and the scores a start begins with - the file's, else the profile's counts
     // as 256 tokens of history, else none.  On unless HY4_HOT=0 (tensor parallel: HY4_HOT=1 only)
     void hot_init() {
@@ -7452,14 +7577,14 @@ struct Model::Impl {
         return true;
     }
 
-    // experts_streamed in two halves of kStage / 2 slots, in flight together (HY4_STREAM_PIPE=0: one pass at a time,
+    // experts_streamed in two halves of kStage / 2 slots, in flight together (HY4_STREAM_PIPE=1; off by default: one pass at a time,
     // as before): the lane's threads copy pass i + 1 from the model's file into its half of the pinned bounce while
     // pass i crosses the bus on the copies' own stream, and its sets run on the layer's stream while pass i + 1
     // crosses.  A half's bounce is filled again once its copy is done (ev_in), its staging slots once its sets are
     // (ev_used).  The same passes' sets, the same sums (each expert's rows in one pass either way: its slot is all
     // that differs).  One pass at a time a V100 streamed at ~4 GB/s, the copies, the bus and the sets one after another.
     bool stream_pipe() const {
-        static const bool on = std::getenv("HY4_STREAM_PIPE") && std::atoi(std::getenv("HY4_STREAM_PIPE")) != 0;
+        static const bool on = [] { const char* v = std::getenv("HY4_STREAM_PIPE"); return v && std::atoi(v) != 0; }();
         return on;
     }
     bool streamed_pipe(Layer& l, Gpu& gp, int T, const std::vector<int>& u, std::string& err) {
@@ -8884,6 +9009,7 @@ struct Model::Impl {
     // (HY4_LOGIT_HASH: every window's logits rows hashed, bit by bit, as they come - printed with the reports at the
     //  end; two builds or settings that print the same hash made the same logits for every row)
     bool window(const int* ids, int T, int64_t p0, int want, float* logits_out, std::string& err) {
+        if (grow_cap < o.max_ctx && !grow_fit(p0 + T, err)) return false;   // (HY4_KV_GROW: the rows not lent)
         if (!window_run(ids, T, p0, want, logits_out, err)) return false;
         if (logit_hash && want > 0 && logits_out != nullptr) {
             const size_t n = (size_t) want * g.n_vocab;
@@ -10803,6 +10929,359 @@ bool Model::resumable(int64_t pos) const {
 int64_t Model::end() const { return m->end; }
 int64_t Model::restore(const int* ids, int64_t upto, std::string& err) { return m->snap_restore(ids, upto, err); }
 
+// ---- conversations kept aside (hy4_main.cpp's MAYA_HY4_SLOT_*; DeepSeek's slot_save / slot_load, #356).  A slot, by
+// position (u64 little endian but the tokens, int32): "HY4SLOT1", the identity's length and bytes, n, keep, the MTP
+// cache's valid rows, the n tokens; then each layer of the trunk in order and the MTP block, a block each - its byte
+// count, then (an indexed layer) its latent rows of positions [0, n), its pooled keys of the n / kpool complete groups,
+// its value | gate rows of positions [n - keep, n), or (a sliding-window layer) its latent rows of [n - keep, n); the
+// final-state ring's rows of [n - keep, n) (a block too); "HY4SLOT1" again.  Under tensor parallel member 0's copy is
+// saved (the members' are the same: the same sums feed every one) and a load writes every member's.
+namespace {
+constexpr uint64_t kHy4SlotMagic = 0x31544f4c53345948ull;   // "HY4SLOT1"
+}
+
+int64_t Model::ring_rows() const { return m->ring; }
+
+std::string Model::slot_identity() const {
+    const Impl& I = *m;
+    std::string id = std::string("maya-hy4-session-1 engine=") + MAYA_VERSION + " layers=" + std::to_string(I.g.n_layer) +
+                     " embd=" + std::to_string(I.g.n_embd) + " kv=" + std::to_string(I.g.kv_row()) +
+                     (I.kv_q8 ? "q8" : "f16") + " swa=" + std::to_string(I.g.n_swa) + " ix=" +
+                     std::to_string(I.g.ix_dim) + "/" + std::to_string(I.g.ix_kpool) + " mtp=" + (I.M.mtp ? "1" : "0");
+    std::vector<std::pair<std::string, uintmax_t>> files;
+    std::error_code ec;
+    for (const auto& e : std::filesystem::directory_iterator(I.pk.dir, ec))
+        if (e.is_regular_file(ec)) files.emplace_back(e.path().filename().string(), e.file_size(ec));
+    std::sort(files.begin(), files.end());
+    for (const auto& [name, size] : files)
+        if (name.find("expert-hot") == std::string::npos && name.find("vram-late") == std::string::npos &&
+            name.rfind("slot", 0) != 0)   // (the files a start writes itself are not the model)
+            id += " " + name + ":" + std::to_string(size);
+    return id;
+}
+
+uint64_t Model::slot_bytes(int64_t n, int64_t keep) const {
+    const Impl& I = *m;
+    const uint64_t kvb = I.kv_rb(), pb = I.pool_b(), D = (uint64_t) I.g.ix_dim, kp = (uint64_t) I.g.ix_kpool;
+    uint64_t b = 8 * 6 + slot_identity().size() + 4 * (uint64_t) n;   // (the two magics, four sizes; the tokens)
+    auto layer = [&](const Layer& l) {
+        b += 8;
+        if (l.swa) b += (uint64_t) keep * kvb;
+        else b += (uint64_t) n * kvb + (uint64_t) n / kp * D * pb + (uint64_t) keep * 2 * D * pb;
+    };
+    for (int il = 0; il < I.g.n_layer; ++il) layer(I.tp > 1 ? I.TL[0][(size_t) il] : I.L[(size_t) il]);
+    if (I.M.mtp) layer(I.M);
+    if (I.hring) b += 8 + (uint64_t) keep * (uint64_t) I.g.n_embd * 4;
+    return b;
+}
+
+uint64_t Model::slot_save(const std::vector<int>& toks, int64_t keep, std::vector<uint8_t>& out, std::string& err) {
+    Impl& I = *m;
+    const int64_t n = (int64_t) toks.size(), R = I.ring;
+    if (n <= 0 || n > I.end) {
+        err = n <= 0 ? "no conversation" : "the tokens go past the caches";
+        return 0;
+    }
+    if ((int64_t) I.tokens.size() < n || !std::equal(toks.begin(), toks.end(), I.tokens.begin())) {
+        err = "the tokens are not the caches' own";
+        return 0;
+    }
+    // the ring rows kept: at most what the ring still holds of [n - keep, n), and at least the window a forward at n reads
+    const int64_t lo = std::max(I.ring_lo, I.end - R), back = std::max(I.g.n_swa, I.g.ix_kpool) - 1;
+    keep = std::min({std::max<int64_t>(keep, 0), n, R, n - std::max<int64_t>(lo, 0)});
+    if (keep < std::min(n, back + 1)) {
+        err = "the rings no longer hold the window before the conversation's end";
+        return 0;
+    }
+    I.mtp_settle();
+    for (Gpu& gp : I.G) {
+        cudaSetDevice(gp.dev);
+        if (cudaDeviceSynchronize() != cudaSuccess) {
+            err = std::string("a GPU: ") + cudaGetErrorString(cudaGetLastError());
+            return 0;
+        }
+    }
+    const std::string id = slot_identity();
+    out.assign(slot_bytes(n, keep), 0);
+    size_t off = 0;
+    auto put = [&](uint64_t v) {
+        std::memcpy(out.data() + off, &v, 8);
+        off += 8;
+    };
+    put(kHy4SlotMagic);
+    put(id.size());
+    std::memcpy(out.data() + off, id.data(), id.size());
+    off += id.size();
+    put((uint64_t) n);
+    put((uint64_t) keep);
+    put((uint64_t) std::min(I.mtp_done, n));
+    std::memcpy(out.data() + off, toks.data(), 4 * (size_t) n);
+    off += 4 * (size_t) n;
+    bool ok = true;
+    auto get_rows = [&](const void* dev, size_t rb, int64_t p0, int64_t cnt, int64_t ring) {   // (positions -> out)
+        const uint8_t* d = static_cast<const uint8_t*>(dev);
+        if (!ring) {
+            ok = ok && cudaMemcpy(out.data() + off, d + (size_t) p0 * rb, (size_t) cnt * rb, cudaMemcpyDeviceToHost) == cudaSuccess;
+        } else if (cnt > 0) {
+            const int64_t s = p0 % ring, a = std::min(cnt, ring - s);
+            ok = ok && cudaMemcpy(out.data() + off, d + (size_t) s * rb, (size_t) a * rb, cudaMemcpyDeviceToHost) == cudaSuccess;
+            if (cnt > a)
+                ok = ok && cudaMemcpy(out.data() + off + (size_t) a * rb, d, (size_t) (cnt - a) * rb,
+                                      cudaMemcpyDeviceToHost) == cudaSuccess;
+        }
+        off += (size_t) cnt * rb;
+    };
+    const size_t kvb = I.kv_rb(), pb = I.pool_b(), D = (size_t) I.g.ix_dim, kp = (size_t) I.g.ix_kpool;
+    // (KV streaming: an indexed layer's rows of every position in pinned memory - the VRAM ring holds copies of the
+    //  newest; KV spill: the newest tier's there, in slot p % hres where htag says so, the older ones on the drive)
+    bool spill_short = false;
+    auto host_rows = [&](const Layer& l) {
+        uint8_t* dst = out.data() + off;
+        const uint8_t* base = (const uint8_t*) l.hrows;
+        off += (size_t) n * kvb;
+        if (!l.hidx) {
+            std::memcpy(dst, base, (size_t) n * kvb);
+            return;
+        }
+        // (the MTP block's rows trail the trunk's: past mtp_done none is stored yet - those go as zeros, as unread as
+        //  without spill)
+        const int64_t H = l.hres, done = I.sp_done[(size_t) l.region], valid = l.mtp ? std::min(I.mtp_done, n) : n;
+        std::vector<int> ht((size_t) H);
+        if (cudaMemcpy(ht.data(), l.htag, sizeof(int) * (size_t) H, cudaMemcpyDeviceToHost) != cudaSuccess) {
+            ok = false;
+            return;
+        }
+        std::lock_guard<std::mutex> lk(I.sp_mu);
+        if (valid < n) std::memset(dst + (size_t) valid * kvb, 0, (size_t) (n - valid) * kvb);
+        for (int64_t p = 0; p < valid && ok;) {   // (runs within a block of 64: hres is a multiple of 64, no run wraps)
+            const bool here = ht[(size_t) (p % H)] == (int) p;
+            int64_t k = 1;
+            while (p + k < valid && (p + k) % 64 != 0 && (ht[(size_t) ((p + k) % H)] == (int) (p + k)) == here) ++k;
+            if (here) std::memcpy(dst + (size_t) p * kvb, base + (size_t) (p % H) * kvb, (size_t) k * kvb);
+            else if (p + k <= done) ok = I.sp_file.read(dst + (size_t) p * kvb, (size_t) k * kvb, I.sp_off(l.region, p));
+            else ok = false, spill_short = true;
+            p += k;
+        }
+    };
+    auto layer = [&](const Layer& l) {
+        cudaSetDevice(I.G[(size_t) l.gpu].dev);
+        const size_t at = off;
+        off += 8;
+        if (l.swa) {
+            get_rows(l.kv, kvb, n - keep, keep, l.ring);
+        } else {
+            if (l.res > 0) host_rows(l);
+            else get_rows(l.kv, kvb, 0, n, 0);
+            get_rows(l.pooled, D * pb, 0, n / (int64_t) kp, 0);
+            get_rows(l.ivg, 2 * D * pb, n - keep, keep, R);
+        }
+        const uint64_t b = off - at - 8;
+        std::memcpy(out.data() + at, &b, 8);
+    };
+    for (int il = 0; il < I.g.n_layer && ok; ++il) layer(I.tp > 1 ? I.TL[0][(size_t) il] : I.L[(size_t) il]);
+    if (I.M.mtp && ok) layer(I.M);
+    if (I.hring && ok) {
+        cudaSetDevice(I.G[(size_t) I.head_gpu].dev);
+        const size_t at = off;
+        off += 8;
+        get_rows(I.hring, (size_t) I.g.n_embd * 4, n - keep, keep, R);
+        const uint64_t b = off - at - 8;
+        std::memcpy(out.data() + at, &b, 8);
+    }
+    if (!ok) {
+        err = spill_short ? "KV spill: a row neither in RAM nor on the drive (a bug)"
+                          : std::string("a copy from a GPU or the drive: ") + cudaGetErrorString(cudaGetLastError());
+        out.clear();
+        return 0;
+    }
+    put(kHy4SlotMagic);
+    if (off != out.size()) {
+        err = "the slot's size is not its plan's (a bug)";
+        out.clear();
+        return 0;
+    }
+    return out.size();
+}
+
+bool Model::slot_load(const uint8_t* data, size_t bytes, std::vector<int>& toks, int64_t& keep, std::string& err) {
+    Impl& I = *m;
+    size_t off = 0;
+    auto get = [&](uint64_t& v) {
+        if (off + 8 > bytes) return false;
+        std::memcpy(&v, data + off, 8);
+        off += 8;
+        return true;
+    };
+    uint64_t magic = 0, idn = 0, n = 0, kp_ = 0, md = 0;
+    if (!get(magic) || magic != kHy4SlotMagic || !get(idn) || idn == 0 || idn > (1u << 20) || off + idn > bytes) {
+        err = "not a maya-hy4 slot";
+        return false;
+    }
+    const std::string id(reinterpret_cast<const char*>(data + off), (size_t) idn), mine = slot_identity();
+    off += (size_t) idn;
+    if (id != mine) {
+        err = "a slot of another engine or model";
+        return false;
+    }
+    if (!get(n) || !get(kp_) || !get(md)) {
+        err = "a slot cut short";
+        return false;
+    }
+    const int64_t R = I.ring, back = std::max(I.g.n_swa, I.g.ix_kpool) - 1;
+    if (n == 0 || (int64_t) n > I.o.max_ctx || (int64_t) kp_ > (int64_t) n || (int64_t) kp_ > R ||
+        (int64_t) kp_ < std::min<int64_t>((int64_t) n, back + 1) || md > n) {
+        err = "a slot this start's context or rings do not take";
+        return false;
+    }
+    keep = (int64_t) kp_;
+    if (bytes != slot_bytes((int64_t) n, keep)) {
+        err = "a slot of the wrong size";
+        return false;
+    }
+    toks.assign((size_t) n, 0);
+    std::memcpy(toks.data(), data + off, 4 * (size_t) n);
+    off += 4 * (size_t) n;
+    I.mtp_settle();
+    for (Gpu& gp : I.G) {
+        cudaSetDevice(gp.dev);
+        cudaDeviceSynchronize();
+    }
+    // (from the first row written on, a failure leaves the model empty: never two conversations' rows mixed)
+    bool ok = true, wrote = false;
+    auto put_rows = [&](void* dev, size_t rb, int64_t p0, int64_t cnt, int64_t ring, size_t src) {
+        uint8_t* d = static_cast<uint8_t*>(dev);
+        wrote = true;
+        if (!ring) {
+            ok = ok && cudaMemcpy(d + (size_t) p0 * rb, data + src, (size_t) cnt * rb, cudaMemcpyHostToDevice) == cudaSuccess;
+        } else if (cnt > 0) {
+            const int64_t s = p0 % ring, a = std::min(cnt, ring - s);
+            ok = ok && cudaMemcpy(d + (size_t) s * rb, data + src, (size_t) a * rb, cudaMemcpyHostToDevice) == cudaSuccess;
+            if (cnt > a)
+                ok = ok && cudaMemcpy(d, data + src + (size_t) a * rb, (size_t) (cnt - a) * rb,
+                                      cudaMemcpyHostToDevice) == cudaSuccess;
+        }
+    };
+    const int64_t N = (int64_t) n;
+    const size_t kvb = I.kv_rb(), pb = I.pool_b(), D = (size_t) I.g.ix_dim, kp = (size_t) I.g.ix_kpool;
+    // KV streaming: an indexed layer's rows of every position into pinned memory (once: its tensor-parallel members
+    // share them), the newest res into the VRAM ring with their tags (every other slot's tag -1: read from the host).
+    // KV spill: the newest tier's rows (hres) in their slots, htag and hidx naming them, the older ones onto the drive
+    // (the region's mark there: sp_done), each copy's slots for a read from the drive empty
+    std::vector<const void*> hosts_done;
+    auto stream_rows = [&](Layer* l, size_t src) {
+        const int64_t res = l->res, v0 = std::max<int64_t>(0, N - res);
+        wrote = true;
+        std::vector<int> tg((size_t) res, -1);
+        for (int64_t p = v0; p < N; ++p) tg[(size_t) (p % res)] = (int) p;
+        put_rows(l->kv, kvb, v0, N - v0, res, src + (size_t) v0 * kvb);
+        ok = ok && cudaMemcpy(l->tag, tg.data(), sizeof(int) * (size_t) res, cudaMemcpyHostToDevice) == cudaSuccess;
+        l->hi = N;
+        const bool first = std::find(hosts_done.begin(), hosts_done.end(), (const void*) l->hrows) == hosts_done.end();
+        if (first) hosts_done.push_back(l->hrows);
+        uint8_t* base = (uint8_t*) l->hrows;
+        if (!l->hidx) {
+            if (first) std::memcpy(base, data + src, (size_t) N * kvb);
+            return;
+        }
+        const int64_t H = l->hres, t0 = std::max<int64_t>(0, N - H);
+        if (first) {
+            for (int64_t p = t0; p < N;) {
+                const int64_t s = p % H, k = std::min(N - p, H - s);
+                std::memcpy(base + (size_t) s * kvb, data + src + (size_t) p * kvb, (size_t) k * kvb);
+                p += k;
+            }
+            std::lock_guard<std::mutex> lk(I.sp_mu);
+            I.sp_done[(size_t) l->region] = 0;   // (nothing of the region's file trusted while it is written)
+            for (int64_t p = 0; p < t0 && ok;) {
+                const int64_t k = std::min(t0 - p, 64 - p % 64);
+                ok = I.sp_file.write(data + src + (size_t) p * kvb, (size_t) k * kvb, I.sp_off(l->region, p));
+                p += k;
+            }
+            if (ok) I.sp_done[(size_t) l->region] = t0;
+        }
+        std::vector<int> ht((size_t) H, -1), hx((size_t) I.o.max_ctx, -1);
+        for (int64_t p = t0; p < N; ++p) {
+            ht[(size_t) (p % H)] = (int) p;
+            hx[(size_t) p] = (int) (p % H);
+        }
+        ok = ok && cudaMemcpy(l->htag, ht.data(), sizeof(int) * ht.size(), cudaMemcpyHostToDevice) == cudaSuccess &&
+             cudaMemcpy(l->hidx, hx.data(), sizeof(int) * hx.size(), cudaMemcpyHostToDevice) == cudaSuccess;
+        std::fill(l->fpos.begin(), l->fpos.end(), -1);
+        l->fcur = 0;
+    };
+    // a block into every copy of the layer (tensor parallel: each member's)
+    auto layer = [&](std::vector<Layer*> copies) {
+        uint64_t b = 0;
+        if (!get(b) || off + b > bytes) {
+            ok = false;
+            return;
+        }
+        for (Layer* l : copies) {
+            cudaSetDevice(I.G[(size_t) l->gpu].dev);
+            size_t src = off;
+            if (l->swa) {
+                put_rows(l->kv, kvb, N - keep, keep, l->ring, src);
+            } else {
+                if (l->res > 0) stream_rows(l, src);
+                else put_rows(l->kv, kvb, 0, N, 0, src);
+                src += (size_t) N * kvb;
+                put_rows(l->pooled, D * pb, 0, N / (int64_t) kp, 0, src);
+                src += (size_t) (N / (int64_t) kp) * D * pb;
+                put_rows(l->ivg, 2 * D * pb, N - keep, keep, R, src);
+            }
+        }
+        off += (size_t) b;
+    };
+    for (int il = 0; il < I.g.n_layer && ok; ++il) {
+        std::vector<Layer*> copies;
+        if (I.tp > 1)
+            for (auto& tl : I.TL) copies.push_back(&tl[(size_t) il]);
+        else
+            copies.push_back(&I.L[(size_t) il]);
+        layer(copies);
+    }
+    if (I.M.mtp && ok) layer({&I.M});
+    if (I.hring && ok) {
+        uint64_t b = 0;
+        if (!get(b) || off + b > bytes) ok = false;
+        else {
+            cudaSetDevice(I.G[(size_t) I.head_gpu].dev);
+            put_rows(I.hring, (size_t) I.g.n_embd * 4, N - keep, keep, R, off);
+            off += (size_t) b;
+        }
+    }
+    uint64_t tail = 0;
+    if (ok && (!get(tail) || tail != kHy4SlotMagic || off != bytes)) ok = false;
+    if (ok)
+        for (Gpu& gp : I.G) {
+            cudaSetDevice(gp.dev);
+            ok = ok && cudaDeviceSynchronize() == cudaSuccess;
+        }
+    if (!ok) {
+        err = "a slot that did not load whole";
+        if (wrote) {   // (the caches hold part of it: nothing of either conversation is trusted)
+            I.end = 0;
+            I.tokens.clear();
+            I.ring_lo = 0;
+            I.mtp_done = 0;
+            I.mtp_apos = -1;
+            std::fill(I.sp_done.begin(), I.sp_done.end(), 0);   // (KV spill: the drive's rows are not this one's)
+        }
+        return false;
+    }
+    // the caches now hold the slot's conversation: as after a rewind to its end (a forward from n, or back to any
+    // position whose window is kept, continues it)
+    I.tokens = toks;
+    I.end = N;
+    I.ring_lo = N - keep;
+    I.mtp_done = (int64_t) md;
+    I.mtp_apos = -1;
+    I.mtp_atok = -1;
+    I.df.snap_p0 = -1;
+    I.df.snap_T = 0;
+    return true;
+}
+
 bool Model::forward(const int* ids, int n, int64_t pos0, int want, float* logits_out, std::string& err) {
     if (n <= 0) {
         err = "an empty forward";
@@ -10882,6 +11361,9 @@ void Model::idle() {
     std::string err;
     if (m->hot.on && !m->hot.quiet && !m->hot_rebalance(m->hot.max_swaps, err))
         std::fprintf(stderr, "maya-hy4: HY4_HOT: %s\n", err.c_str());
+    // (HY4_KV_GROW: the cache's room past the conversation and kGrowRoom more positions lent to experts)
+    if (m->grow_any() && !m->grow_set(m->end + Impl::kGrowRoom, err))
+        std::fprintf(stderr, "maya-hy4: HY4_KV_GROW: %s\n", err.c_str());
 }
 
 int Model::vocab() const { return m->g.n_vocab; }
