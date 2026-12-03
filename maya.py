@@ -941,7 +941,16 @@ ERGO_SHOWN = Q.SHOWN["ergo"]
 ERGO_MODEL_NAME = "ergo"
 ERGO_DIR = "maya-ergo"
 ERGO_MANIFEST = ROOT / "tools" / "ergo" / "download.json"
-ERGO_CONTEXTS = [2048, 4096, 8192, 16384, 32768]
+ERGO_CONTEXTS = [2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576]
+# The pinned IQ2_XXS onecard set (tools/ergo/download.json) and the graph its metadata
+# describes: 64 layers (16 global, 48 sliding-window of 512), 8 KV heads of 128 values.
+# The engine keeps its KV cache in f16.
+ERGO_MODEL_GB = 285.0
+ERGO_KV_GLOBAL_LAYERS = 16
+ERGO_KV_SLIDING_LAYERS = 48
+ERGO_KV_HEAD_KV = 8
+ERGO_KV_HEAD_DIM = 128
+ERGO_SWA = 512
 FAMILIES =("glm", "deepseek", "minimax", "qwen", "hy4", "ik2", "ergo")
 SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
 
@@ -2104,7 +2113,7 @@ def check_pc(a, family: str = "glm", gguf: bool = False, ds4_quant: str = "exl3"
     elif any(g.get("unified_memory") for g in chosen):
         say("  the GPU's memory is the system's RAM: the engine fills it with the most-used experts and leaves the "
             "rest to the RAM tier and the SSD, so the free RAM at the start is what the pool can take")
-    if vram < 23 and not ds4 and not mm3 and family not in ("qwen", "hy4", "ik2"):
+    if vram < 23 and not ds4 and not mm3 and family not in ("qwen", "hy4", "ik2", "ergo"):
         # one small card: can any GLM-5.3-Flash quant start on it at all (glm_fit_verdict)?  Where none can, say so
         # here - the model's choice (step 2) then stops before any download
         try:
@@ -2248,12 +2257,13 @@ def context_label(n: int) -> str:
     return f"{n // 1048576}M" if n % 1048576 == 0 else f"{n // 1024}K"
 
 
-def choose_context(a, prev_ctx, contexts=CONTEXTS, recommended=DEFAULT_CONTEXT) -> int:
+def choose_context(a, prev_ctx, contexts=CONTEXTS, recommended=DEFAULT_CONTEXT, about=None) -> int:
     if a.context:
         return a.context
     default = prev_ctx if prev_ctx in contexts else recommended
-    pick = choose("Context?", ["Context length = how much text the model sees at once (the chat, files, tool output). "
-                               "A longer one takes", "VRAM from the expert cache, so answers get a little slower:"],
+    lines = about or ["Context length = how much text the model sees at once (the chat, files, tool output). A longer "
+                      "one takes", "VRAM from the expert cache, so answers get a little slower:"]
+    pick = choose("Context?", lines,
                   [(f"{context_label(c)} tokens", "recommended" if c == recommended else None, None) for c in contexts],
                   contexts.index(default), a.yes)
     return contexts[pick]
@@ -13071,6 +13081,29 @@ def write_config_ergo(a, pc: dict, meta: dict, gguf: Path, tok: Path, ctx: int, 
     return cfg_path
 
 
+def ergo_kv_gb(ctx: int) -> float:
+    """The engine's f16 KV cache at ctx tokens: the 16 global layers keep every token, the 48
+    sliding-window layers only the last ERGO_SWA."""
+    per_token = ERGO_KV_GLOBAL_LAYERS * 2 * ERGO_KV_HEAD_KV * ERGO_KV_HEAD_DIM * 2
+    window = ERGO_KV_SLIDING_LAYERS * 2 * ERGO_KV_HEAD_KV * ERGO_KV_HEAD_DIM * 2 * min(ctx, ERGO_SWA)
+    return (ctx * per_token + window) / 1e9
+
+
+def ergo_context_options() -> tuple:
+    """(the contexts whose KV cache fits beside the model, the recommended one).  The model is
+    mmap'd: when it fits in RAM, the rest is for the KV cache and the page cache; when it does
+    not, half the RAM goes to the KV cache and half to the page cache (a longer context then
+    only slows the model down)."""
+    ram = mem_gb()[0] or 0.0
+    resident = ram >= ERGO_MODEL_GB + 16
+    room = ram - ERGO_MODEL_GB - 16.0 if resident else max(4.0, ram * 0.5)
+    fits = [c for c in ERGO_CONTEXTS if ergo_kv_gb(c) <= room]
+    if not fits:
+        fits = [ERGO_CONTEXTS[0]]
+    # (a streaming model: the menu still offers the larger ones, but 32K is the answer that keeps the page cache)
+    return fits, fits[-1] if resident else min(fits[-1], 32768)
+
+
 def set_up_ergo(a, prev: dict) -> Path | None:
     """Amazon Ergo's setup: the GGUF shards (downloaded from the pinned table when missing), the
     tokenizer/chat template, the context, the native maya-ergo engine, the config."""
@@ -13087,13 +13120,21 @@ def set_up_ergo(a, prev: dict) -> Path | None:
             allg = []
         if allg:
             a.gpus = ",".join(str(g["index"]) for g in allg)
-    pc = check_pc(a)
+    pc = check_pc(a, family="ergo")
     step(2, "your choices")
     models_root = (Path(a.models_dir).expanduser().resolve() if getattr(a, "models_dir", None) else
                    Path(inst["models_dir"]) if inst.get("models_dir") else ROOT.parent / "Maya-data" / "models")
     d = (Path(a.model_dir).expanduser().resolve() if getattr(a, "model_dir", None) else
          Path(inst["model_dir"]) if inst.get("model_dir") else models_root / "Ergo-IQ2_XXS")
-    ctx = choose_context(a, prev_ctx, ERGO_CONTEXTS, 8192)
+    contexts, recommended = ergo_context_options()
+    ctx = choose_context(a, prev_ctx, contexts, recommended, about=[
+        "Context length = how much text the model sees at once (the chat, files, tool output). Ergo's KV cache lives "
+        "in RAM (f16: 69 GB at 1M, 17 GB at 256K), and a longer context makes every answer slower:",
+        f"the model itself needs {ERGO_MODEL_GB:.0f} GB on disk; this PC has {mem_gb()[0]:.0f} GB of RAM:"])
+    ram = mem_gb()[0] or 0.0
+    if a.context and ergo_kv_gb(ctx) > max(1.0, ram * 0.95):
+        fail(f"a context of {ctx} tokens needs {ergo_kv_gb(ctx):.0f} GB of KV cache; this PC has {ram:.0f} GB of RAM",
+             "pick a shorter --context (the setup lists the ones that fit), or run it on a PC with more RAM")
     gguf = ergo_model_step(a, d)
     if gguf is None:
         return None

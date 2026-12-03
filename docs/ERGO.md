@@ -7,7 +7,7 @@ sigmoid top-8 MoE, squared ReLU, per-expert output RMSNorm, shared expert.
 
 The GPU build uses every visible device: the expert cache is split across them
 and each expert is computed on the device that owns it. On a 2×96 GB machine the
-setup asks for 160 GB of cache (80% of the VRAM, capped at 160 GB).
+setup asks for 153 GB of cache (80% of the VRAM, capped at 160 GB).
 
 ## Files
 
@@ -20,8 +20,9 @@ setup asks for 160 GB of cache (80% of the VRAM, capped at 160 GB).
 ## Setup
 
 ```sh
-./maya.sh --setup --model ergo --model-dir /path/to/Ergo-IQ2_XXS
-./maya.sh --setup --backend hip --model ergo --model-dir /path/to/Ergo-IQ2_XXS  # AMD
+./maya.sh --setup --backend cuda --model ergo --model-dir /path/to/Ergo-IQ2_XXS  # NVIDIA
+./maya.sh --setup --backend hip  --model ergo --model-dir /path/to/Ergo-IQ2_XXS  # AMD
+./maya.sh --setup --model ergo --model-dir /path/to/Ergo-IQ2_XXS                 # engine on the CPU only
 ```
 
 The setup finds the first shard, exports/reuses the tokenizer, builds the engine
@@ -29,6 +30,35 @@ and writes the config. The GGUF set is pinned in `tools/ergo/download.json`
 (repo, revision, each shard's size and sha256); when the folder does not have
 them, the setup offers the ~285 GB download (resumable), then the tokenizer and
 chat template from `Amazon-FMR/Ergo`. `--download-model` skips the question.
+
+## Context and KV cache
+
+Ergo's context goes up to 1M tokens, but the KV cache lives in RAM, so the setup
+only offers the contexts that fit. The cache is f16 and follows the graph: the 16
+global layers keep every token, the 48 sliding-window layers only the last 512.
+That is 64 KiB per token, plus a fixed 0.1 GB:
+
+| Context | KV cache |
+|---:|---:|
+| 32K | 2.3 GB |
+| 128K | 8.7 GB |
+| 256K | 17.3 GB |
+| 512K | 34.5 GB |
+| 1M | 68.8 GB |
+
+The rule is: the model is mapped, so when the RAM holds it (285 GB plus 16 GB for
+the OS) the rest is shared between the KV cache and the page cache, and every
+context is offered. When it does not, half the RAM goes to the KV cache and the
+menu stops at the largest that fits, with 32K recommended so the page cache keeps
+the experts.
+
+On a 512 GB PC with the 285 GB model, the setup offers 2K to 1M and recommends
+1M. An explicit `--context` larger than the RAM allows is refused before any
+download.
+
+The KV cache is host RAM: it is not part of `--vram-cache-gb`, which only holds
+expert weights. `--kv-f32` keeps it in f32 instead (double the RAM, the baseline
+used for the parity checks); `--kv-f16` is the default.
 
 ## Running
 
@@ -41,11 +71,16 @@ Engine options in the config's `args`:
 
 | Option | Meaning |
 |---|---|
-| `--max-context N` | context (default 8192) |
+| `--max-context N` | context (the setup writes the chosen one, up to 1M) |
 | `--threads N` | CPU workers for the expert groups (default 8) |
 | `--expert-cache-gb N` | RAM expert cache, off by default |
 | `--vram-cache-gb N` | VRAM expert cache, total across the GPUs; the setup picks 80% of their VRAM when a card has 64 GB or more |
+| `--kv-f32` | f32 KV cache instead of f16 (double the RAM; the parity baseline) |
 | `--no-batch` | prompt token by token (benchmarking only) |
+
+A long prompt is fed in chunks of 2048 tokens: the per-layer scratch is sized by
+the prompt, not the context, so a big `--max-context` does not allocate it. The
+KV cache itself is allocated once for the whole context.
 
 ## Performance measured here
 
@@ -71,5 +106,8 @@ overhead disappears.
 - Text only, one request at a time, no drafting, no tensor parallel.
 - The first answer after a cold start is slow; the page cache then keeps what it
   can.
-- The engine's `--gpus` argument is accepted for the config's shape but the
-  current HIP path uses GPU 0 only.
+- The KV cache and attention run on the CPU: the GPUs hold experts only. Reading
+  a 1M-token prompt is therefore O(n²) on the CPU and very slow; generating at a
+  long position is O(n) per token, which is the usable case.
+- The GPU expert path handles one token at a time (`T == 1`) and IQ2_XXS weights;
+  a prompt is computed by the CPU.

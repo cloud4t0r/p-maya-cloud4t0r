@@ -43,6 +43,59 @@ using maya::TensorInfo;
 
 constexpr float kSqrt2 = 1.4142135623730951f;
 
+// f16 for the KV cache: it halves the bytes (1M tokens is 137 GB in f32, 69 GB
+// here), and only the 16 global layers keep the whole context (the 48 sliding
+// ones keep a window of n_swa tokens, in a ring).
+inline uint16_t f2h(float f) {
+    uint32_t x;
+    std::memcpy(&x, &f, 4);
+    const uint32_t sign = (x >> 16) & 0x8000u;
+    const uint32_t abs = x & 0x7FFFFFFFu;
+    if (abs >= 0x7F800000u) return (uint16_t) (sign | 0x7C00u | (abs > 0x7F800000u ? 0x200u : 0u));
+    const int32_t exp = (int32_t) (abs >> 23) - 127;
+    uint32_t man = abs & 0x7FFFFFu;
+    if (exp > 15) return (uint16_t) (sign | 0x7C00u);
+    if (exp >= -14) {
+        uint32_t m = man >> 13;
+        const uint32_t rem = man & 0x1FFFu;
+        if (rem > 0x1000u || (rem == 0x1000u && (m & 1u))) ++m;      // round to nearest even
+        uint32_t e = (uint32_t) (exp + 15);
+        if (m & 0x400u) { m = 0; ++e; }
+        if (e >= 31) return (uint16_t) (sign | 0x7C00u);
+        return (uint16_t) (sign | (e << 10) | m);
+    }
+    if (exp < -24) return (uint16_t) sign;
+    man |= 0x800000u;
+    const int shift = -14 - exp + 13;
+    uint32_t m = man >> shift;
+    const uint32_t rem = man & ((1u << shift) - 1u);
+    const uint32_t half = 1u << (shift - 1);
+    if (rem > half || (rem == half && (m & 1u))) ++m;
+    return (uint16_t) (sign | m);
+}
+
+inline float h2f(uint16_t h) {
+    const uint32_t sign = (uint32_t) (h >> 15) & 1u;
+    uint32_t exp = (h >> 10) & 0x1Fu, man = h & 0x3FFu, f;
+    if (exp == 0) {
+        if (man == 0) {
+            f = sign << 31;
+        } else {
+            exp = 127 - 15 + 1;
+            while (!(man & 0x400u)) { man <<= 1; --exp; }
+            man &= 0x3FFu;
+            f = (sign << 31) | (exp << 23) | (man << 13);
+        }
+    } else if (exp == 31) {
+        f = (sign << 31) | 0x7F800000u | (man << 13);
+    } else {
+        f = (sign << 31) | ((exp - 15 + 127) << 23) | (man << 13);
+    }
+    float out;
+    std::memcpy(&out, &f, 4);
+    return out;
+}
+
 struct TensorRef {
     const GgufFile* file = nullptr;
     const TensorInfo* info = nullptr;
@@ -63,8 +116,11 @@ struct Ergo {
     int eos = -1;
 
     // scratch
-    std::vector<float> x, xn, q, k, v, attn, tmp, ffn, moe, sh, h, logits;
-    std::vector<float> kv;   // [layer][kv_head][ctx][head_dim]
+    std::vector<float> x, xn, q, k, v, attn, tmp, ffn, moe, sh, h, logits, sc;
+    bool kv_f32 = false;                   // (--kv-f32: the baseline; f16 is the default)
+    std::unique_ptr<uint16_t[]> kv;        // f16: [layer][K,V][kv_head][cap][head_dim] (not zeroed)
+    std::unique_ptr<float[]> kvf;          // f32, --kv-f32
+    std::vector<int64_t> kv_cap, kv_off;   // per layer: tokens kept, base index in kv
     int64_t pos = 0;
     int threads = 8;
     double vram_gb = 0.0;
@@ -157,7 +213,23 @@ struct Ergo {
         sh.assign((size_t) n_embd, 0.f);
         h.assign((size_t) std::max({n_ff, n_ff_exp, n_ff_shexp}), 0.f);
         logits.assign((size_t) n_vocab, 0.f);
-        kv.assign((size_t) n_layer * 2 * n_head_kv * ctx * head_dim, 0.f);
+        // The 48 sliding-window layers keep n_swa tokens (a ring); the 16 global
+        // ones keep the whole context.  f16 halves the bytes either way.
+        kv_cap.assign((size_t) n_layer, 0);
+        kv_off.assign((size_t) n_layer, 0);
+        int64_t kv_total = 0;
+        for (int il = 0; il < n_layer; ++il) {
+            const int64_t cap = (swa[(size_t) il] && n_swa > 0) ? std::min<int64_t>(ctx, n_swa) : ctx;
+            kv_cap[(size_t) il] = cap;
+            kv_off[(size_t) il] = kv_total;
+            kv_total += 2 * (int64_t) n_head_kv * cap * head_dim;
+        }
+        // (never memset: only written slots are read)
+        if (kv_f32) kvf.reset(new float[(size_t) kv_total]);
+        else kv.reset(new uint16_t[(size_t) kv_total]);
+        std::fprintf(stderr, "maya-ergo: KV cache %.2f GB for %d tokens (%s; %d layers keep %d)\n",
+                     (double) kv_total * (kv_f32 ? 4.0 : 2.0) / 1e9, ctx, kv_f32 ? "f32" : "f16",
+                     (int) std::count(swa.begin(), swa.end(), true), n_swa);
     }
 
     const TensorRef& at(const std::string& n) const {
@@ -165,6 +237,17 @@ struct Ergo {
         if (it == t.end()) throw std::runtime_error("missing tensor " + n);
         return it->second;
     }
+
+    // Where (layer, K or V, head, position) sits in the f16 cache: sliding
+    // layers wrap on n_swa, global ones keep every position below ctx.
+    size_t kv_at(int il, int which, int h, int64_t p) const {
+        const int64_t cap = kv_cap[(size_t) il];
+        return (size_t) (kv_off[(size_t) il] + ((int64_t) which * n_head_kv + h) * cap * head_dim +
+                         (p % cap) * head_dim);
+    }
+
+    inline float kv_get(size_t i) const { return kv_f32 ? kvf[i] : h2f(kv[i]); }
+    inline void kv_set(size_t i, float v) { if (kv_f32) kvf[i] = v; else kv[i] = f2h(v); }
 
     static void dequant_row(const TensorRef& w, int64_t row, int64_t k, float* out) {
         const int el = 1, by = 1;
@@ -333,26 +416,26 @@ struct Ergo {
             rope(k.data(), n_head_kv, pos_, il);
 
             // KV cache
-            const int64_t row = (int64_t) il * 2 * n_head_kv * ctx * head_dim;
-            const int64_t kv_off_v = (int64_t) n_head_kv * ctx * head_dim;
             for (int h = 0; h < n_head_kv; ++h) {
-                std::memcpy(kv.data() + row + ((int64_t) h * ctx + pos_) * head_dim,
-                            k.data() + (size_t) h * head_dim, sizeof(float) * head_dim);
-                std::memcpy(kv.data() + row + kv_off_v + ((int64_t) h * ctx + pos_) * head_dim,
-                            v.data() + (size_t) h * head_dim, sizeof(float) * head_dim);
+                const size_t ik = kv_at(il, 0, h, pos_);
+                const size_t iv = kv_at(il, 1, h, pos_);
+                for (int d = 0; d < head_dim; ++d) {
+                    kv_set(ik + (size_t) d, k.data()[(size_t) h * head_dim + (size_t) d]);
+                    kv_set(iv + (size_t) d, v.data()[(size_t) h * head_dim + (size_t) d]);
+                }
             }
 
             const int first = swa[(size_t) il] && n_swa > 0 ? std::max(0, pos_ - n_swa + 1) : 0;
+            sc.resize((size_t) (pos_ - first + 1));
             for (int h = 0; h < n_head; ++h) {
                 const int kh = h / (n_head / n_head_kv);
                 const float* qh = q.data() + (size_t) h * head_dim;
                 float* oh = attn.data() + (size_t) h * head_dim;
-                std::vector<float> sc((size_t) (pos_ - first + 1));
                 float mx = -1e30f;
                 for (int p = first; p <= pos_; ++p) {
-                    const float* khp = kv.data() + row + ((int64_t) kh * ctx + p) * head_dim;
+                    const size_t khp = kv_at(il, 0, kh, p);
                     float s = 0;
-                    for (int d = 0; d < head_dim; ++d) s += qh[d] * khp[d];
+                    for (int d = 0; d < head_dim; ++d) s += qh[d] * kv_get(khp + (size_t) d);
                     s *= 1.0f / std::sqrt((float) head_dim);
                     sc[(size_t) (p - first)] = s;
                     mx = std::max(mx, s);
@@ -362,8 +445,8 @@ struct Ergo {
                 std::fill(oh, oh + head_dim, 0.f);
                 for (int p = first; p <= pos_; ++p) {
                     const float w = sc[(size_t) (p - first)] / sum;
-                    const float* vhp = kv.data() + row + kv_off_v + ((int64_t) kh * ctx + p) * head_dim;
-                    for (int d = 0; d < head_dim; ++d) oh[d] += w * vhp[d];
+                    const size_t vhp = kv_at(il, 1, kh, p);
+                    for (int d = 0; d < head_dim; ++d) oh[d] += w * kv_get(vhp + (size_t) d);
                 }
             }
             matvec(at(b + "attn_output.weight"), (int64_t) n_head * head_dim, n_embd, attn.data(), ffn.data());
@@ -465,6 +548,19 @@ struct Ergo {
     }
 
     void forward_batch(const std::vector<int>& ids, int pos0) {
+        // A long prompt is fed in chunks: the per-layer scratch is T * (n_ff or
+        // n_embd), which at 1M tokens in one go would be hundreds of GB.  Every
+        // token is independent given the KV cache, so the chunks see the same
+        // numbers as one call.
+        constexpr int kChunk = 2048;
+        if ((int) ids.size() > kChunk) {
+            for (size_t i = 0; i < ids.size(); i += (size_t) kChunk) {
+                const size_t end = std::min(ids.size(), i + (size_t) kChunk);
+                std::vector<int> part(ids.begin() + (std::ptrdiff_t) i, ids.begin() + (std::ptrdiff_t) end);
+                forward_batch(part, pos0 + (int) i);
+            }
+            return;
+        }
         const int T = (int) ids.size();
         const int E = n_embd, H = n_head, HK = n_head_kv, D = head_dim;
         const int Q = H * D, KV = HK * D, QKV = Q + 2 * KV;
@@ -494,31 +590,35 @@ struct Ergo {
                 for (int h = 0; h < HK; ++h) rmsnorm(kn, k + (size_t) h * D, D, eps);
                 rope(q, H, pos0 + t, il);
                 rope(k, HK, pos0 + t, il);
-                const int64_t row = (int64_t) il * 2 * HK * ctx * D;
-                const int64_t kv_off_v = (int64_t) HK * ctx * D;
-                for (int h = 0; h < HK; ++h) {
-                    std::memcpy(kv.data() + row + ((int64_t) h * ctx + pos0 + t) * D,
-                                k + (size_t) h * D, sizeof(float) * D);
-                    std::memcpy(kv.data() + row + kv_off_v + ((int64_t) h * ctx + pos0 + t) * D,
-                                v + (size_t) h * D, sizeof(float) * D);
-                }
             }
-            // causal attention, one token after another
-            const int64_t row = (int64_t) il * 2 * HK * ctx * D;
-            const int64_t kv_off_v = (int64_t) HK * ctx * D;
+            // causal attention, one token after another.  A token's KV is written
+            // just before its attention: on a sliding layer the cache is a ring
+            // of n_swa, and writing the whole prompt first would overwrite the
+            // tokens the first ones need.
             for (int t = 0; t < T; ++t) {
-                const float* q = qb.data() + (size_t) t * QKV;
+                float* qt = qb.data() + (size_t) t * QKV;
+                const float* kt = qt + Q;
+                const float* vt = kt + KV;
+                for (int h = 0; h < HK; ++h) {
+                    const size_t ik = kv_at(il, 0, h, pos0 + t);
+                    const size_t iv = kv_at(il, 1, h, pos0 + t);
+                    for (int d = 0; d < D; ++d) {
+                        kv_set(ik + (size_t) d, kt[(size_t) h * D + (size_t) d]);
+                        kv_set(iv + (size_t) d, vt[(size_t) h * D + (size_t) d]);
+                    }
+                }
+                const float* q = qt;
                 const int first = swa[(size_t) il] && n_swa > 0 ? std::max(0, pos0 + t - n_swa + 1) : 0;
+                sc.resize((size_t) (pos0 + t - first + 1));
                 for (int h = 0; h < H; ++h) {
                     const int kh = h / (H / HK);
                     const float* qh = q + (size_t) h * D;
                     float* oh = ab.data() + (size_t) t * Q + (size_t) h * D;
-                    std::vector<float> sc((size_t) (pos0 + t - first + 1));
                     float mx = -1e30f;
                     for (int p = first; p <= pos0 + t; ++p) {
-                        const float* khp = kv.data() + row + ((int64_t) kh * ctx + p) * D;
+                        const size_t khp = kv_at(il, 0, kh, p);
                         float s = 0;
-                        for (int d = 0; d < D; ++d) s += qh[d] * khp[d];
+                        for (int d = 0; d < D; ++d) s += qh[d] * kv_get(khp + (size_t) d);
                         s *= 1.0f / std::sqrt((float) D);
                         sc[(size_t) (p - first)] = s;
                         mx = std::max(mx, s);
@@ -528,8 +628,8 @@ struct Ergo {
                     std::fill(oh, oh + D, 0.f);
                     for (int p = first; p <= pos0 + t; ++p) {
                         const float w = sc[(size_t) (p - first)] / sum;
-                        const float* vhp = kv.data() + row + kv_off_v + ((int64_t) kh * ctx + p) * D;
-                        for (int d = 0; d < D; ++d) oh[d] += w * vhp[d];
+                        const size_t vhp = kv_at(il, 1, kh, p);
+                        for (int d = 0; d < D; ++d) oh[d] += w * kv_get(vhp + (size_t) d);
                     }
                 }
             }
@@ -799,7 +899,7 @@ long long ms_between(const std::chrono::steady_clock::time_point& a,
 int main(int argc, char** argv) {
     std::string model, ids_s = "1", out;
     int n = 1, ctx = 2048, eos = -1;
-    bool serve = false, batch = true;
+    bool serve = false, batch = true, kv_f32 = false;
     int threads = 8;
     double cache_gb = 0.0;
     double vram_gb = 0.0;
@@ -812,6 +912,8 @@ int main(int argc, char** argv) {
             };
             if (a == "--serve") serve = true;
             else if (a == "--no-batch") batch = false;
+            else if (a == "--kv-f32") kv_f32 = true;
+            else if (a == "--kv-f16") kv_f32 = false;
             else if (a == "--model") model = next();
             else if (a == "--ids") ids_s = next();
             else if (a == "--n") n = std::stoi(next());
@@ -826,6 +928,7 @@ int main(int argc, char** argv) {
         }
         Ergo m;
         m.ctx = ctx;
+        m.kv_f32 = kv_f32;
         m.threads = threads;
         m.cache_max = (size_t) (cache_gb * 1024.0 * 1024.0 * 1024.0);
         m.vram_gb = vram_gb;
@@ -855,7 +958,11 @@ int main(int argc, char** argv) {
         }
 
         // Maya's engine protocol: INFO / READY, then GEN, T, DONE; QUIT.
+#if defined(MAYA_ERGO_GPU)
+        std::printf("INFO engine=maya-ergo ssd=1\n");
+#else
         std::printf("INFO engine=maya-ergo-cpu ssd=1\n");
+#endif
         std::printf("READY %d stop\n", ctx);
         std::fflush(stdout);
         std::mt19937 rng(1234567);
