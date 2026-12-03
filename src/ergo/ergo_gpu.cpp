@@ -1,14 +1,14 @@
-// src/ergo/ergo_gpu.cpp - the stub used by maya-ergo-cpu (no HIP).  The HIP build
-// implements the same class in ergo_gpu_hip.cu.
+// src/ergo/ergo_gpu.cpp - the stub used by maya-ergo-cpu (no GPU).  The HIP build
+// implements the same class in ergo_gpu_device.cu.
 #include "ergo_gpu.hpp"
 
-#if !defined(MAYA_ERGO_HIP)
+#if !defined(MAYA_ERGO_GPU)
 namespace ergo {
 
 struct GpuExperts::Impl {};
 
 bool GpuExperts::init(int, int, double, std::string& err) {
-    err = "built without HIP";
+    err = "built without a GPU backend";
     return false;
 }
 bool GpuExperts::on() const { return false; }

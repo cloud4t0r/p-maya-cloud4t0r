@@ -13034,12 +13034,16 @@ def write_config_ergo(a, pc: dict, meta: dict, gguf: Path, tok: Path, ctx: int, 
     cfg_path = ROOT / "maya-ergo.json"
     before = {str(cfg_path): cfg_path.read_text(encoding="utf-8-sig")} if cfg_path.exists() else {}
     old = read_json(cfg_path) if cfg_path.exists() else {}
-    target = "maya-ergo" if pc.get("backend") == "hip" else "maya-ergo-cpu"
+    target = "maya-ergo" if pc.get("backend") in ("cuda", "hip") else "maya-ergo-cpu"
     exe = exe_for_target(target)
     gpus = [int(g["index"]) for g in pc.get("gpus") or []]
     threads = max(1, min(8, (os.cpu_count() or 8) // 2))
+    # a big card's free VRAM is the useful expert cache; small cards are left alone (the page cache wins there)
+    vram_gb = sum(float(g.get("vram_gb") or 0) for g in pc.get("gpus") or [])
+    biggest = max((float(g.get("vram_gb") or 0) for g in pc.get("gpus") or []), default=0.0)
+    vram_cache = int(min(vram_gb * 0.8, 160.0)) if pc.get("backend") in ("cuda", "hip") and biggest >= 64 else 0
     args = ["--model", str(gguf), "--max-context", str(ctx), "--threads", str(threads),
-            "--expert-cache-gb", "0", "--vram-cache-gb", "0"]
+            "--expert-cache-gb", "0", "--vram-cache-gb", str(vram_cache)]
     sampling, effort = Q.model_defaults({"installer": {"family": "ergo"}})
     cfg = {"exe": str(exe), "backend": pc.get("backend", "hip"), "gpu": gpus, "args": args, "cwd": str(ROOT),
            "tokenizer": str(tok), "chat_template": str(tok / "chat_template.jinja"),
@@ -13076,6 +13080,13 @@ def set_up_ergo(a, prev: dict) -> Path | None:
     prev_args = prev.get("args") or []
     prev_ctx = int(prev_args[prev_args.index("--max-context") + 1]) if "--max-context" in prev_args[:-1] else None
     a.gpus_before = prev.get("gpu")
+    if not getattr(a, "gpus", None) and getattr(a, "backend", None) in ("cuda", "hip"):
+        try:
+            allg = S.gpus() or []
+        except Exception:  # noqa: BLE001 - no GPU tools: check_pc says why
+            allg = []
+        if allg:
+            a.gpus = ",".join(str(g["index"]) for g in allg)
     pc = check_pc(a)
     step(2, "your choices")
     models_root = (Path(a.models_dir).expanduser().resolve() if getattr(a, "models_dir", None) else
@@ -13090,7 +13101,7 @@ def set_up_ergo(a, prev: dict) -> Path | None:
     if tok is None:
         return None
     llama = tools_step(a)
-    target = "maya-ergo" if pc.get("backend") == "hip" else "maya-ergo-cpu"
+    target = "maya-ergo" if pc.get("backend") in ("cuda", "hip") else "maya-ergo-cpu"
     meta = build_step(a, pc, llama, target)
     if not exe_for_target(target).exists():
         fail(f"the engine was not built ({exe_for_target(target)})",

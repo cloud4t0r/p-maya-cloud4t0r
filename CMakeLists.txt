@@ -1218,17 +1218,15 @@ if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)
       target_link_libraries(maya-hy4 PRIVATE maya_kernels_cpu ${_maya_gpu_runtime_target} ${_maya_gpu_blas_target}
                                              Threads::Threads)
       target_compile_definitions(maya-hy4 PRIVATE MAYA_DS4_IQ_ONLY DS4_IQ_MIN_FORMS)
-      if(MAYA_ENABLE_HIP)
-        # POC: Ergo's routed experts on the GPU (HIP), with a VRAM blob cache; the CPU keeps the prompt path
-        add_executable(maya-ergo src/ergo/ergo_cpu.cpp src/ergo/ergo_gpu.cpp src/ergo/ergo_gpu_hip.cu src/ds4/ds4_iq.cu
-                                  src/ds4/ds4_iq_cpu.cpp src/ds4/ds4_gguf_cpu.cpp)
-        target_include_directories(maya-ergo PRIVATE ${_maya_gpu_include_directories} include src src/ds4 src/hy4
-                                                    third_party/ggml)
-        target_link_libraries(maya-ergo PRIVATE maya_kernels_cpu ${_maya_gpu_runtime_target} ${_maya_gpu_blas_target}
-                                               Threads::Threads)
-        target_compile_definitions(maya-ergo PRIVATE MAYA_ERGO_HIP=1 MAYA_DS4_IQ_ONLY DS4_IQ_MIN_FORMS)
-        set_target_properties(maya-ergo PROPERTIES CXX_STANDARD 20)
-      endif()
+      # POC: Ergo's routed experts on the GPU (CUDA or HIP), with a VRAM blob cache; the CPU keeps the prompt path
+      add_executable(maya-ergo src/ergo/ergo_cpu.cpp src/ergo/ergo_gpu.cpp src/ergo/ergo_gpu_device.cu
+                                src/ds4/ds4_iq.cu src/ds4/ds4_iq_cpu.cpp src/ds4/ds4_gguf_cpu.cpp)
+      target_include_directories(maya-ergo PRIVATE ${_maya_gpu_include_directories} include src src/ds4 src/hy4
+                                                  third_party/ggml)
+      target_link_libraries(maya-ergo PRIVATE maya_kernels_cpu ${_maya_gpu_runtime_target} ${_maya_gpu_blas_target}
+                                             Threads::Threads)
+      target_compile_definitions(maya-ergo PRIVATE MAYA_ERGO_GPU=1 MAYA_DS4_IQ_ONLY DS4_IQ_MIN_FORMS)
+      set_target_properties(maya-ergo PROPERTIES CXX_STANDARD 20)
       # the CPU lane kernels' build: a hash of their sources (maya-hy4 remembers per PC whether its 4-bit expert
       # copies pay, by this too - changed kernels are measured again); a change to one of them configures again
       file(GLOB _hy4_lane_src src/hy4/hy4_lane.cpp src/hy4/hy4_lane.hpp src/ds4/ds4_iq_cpu.* src/ds4/ds4_iq512_kern.inc
