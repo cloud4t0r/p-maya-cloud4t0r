@@ -1,4 +1,4 @@
-// src/ergo/ergo_gpu.hpp - Ergo's routed experts on the GPU (HIP), with a VRAM blob cache.
+// src/ergo/ergo_gpu.hpp - Ergo's routed experts on the GPU (CUDA or HIP), with a VRAM blob cache.
 // Only the generation path (one token) uses it; prompts stay on the CPU batch path.
 #pragma once
 
