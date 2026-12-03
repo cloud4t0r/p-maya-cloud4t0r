@@ -1,0 +1,916 @@
+// src/ergo/ergo_cpu.cpp - POC: Amazon Ergo (ergo) on the CPU, experts read where they
+// lie in the mapped GGUF (no 285 GB copy).  One token at a time, greedy.
+//
+//   maya-ergo-cpu --model <first shard> --ids 1,2,3 --n 8 [--ctx 2048]
+//
+// The forward follows llama.cpp's src/models/ergo.cpp:
+//   attn -> post-norm + residual scale; ffn -> post-norm + residual scale;
+//   routed experts: sigmoid top-k, squared ReLU, per-expert output RMSNorm, scaled sum;
+//   shared expert: squared ReLU + output RMSNorm.
+#include "maya/artifact/gguf_reader.hpp"
+#include "ergo_gpu.hpp"
+#include "ds4/ds4_gguf_cpu.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <random>
+#include <sstream>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
+
+namespace {
+
+using maya::GgufFile;
+using maya::TensorInfo;
+
+constexpr float kSqrt2 = 1.4142135623730951f;
+
+struct TensorRef {
+    const GgufFile* file = nullptr;
+    const TensorInfo* info = nullptr;
+    const uint8_t* data = nullptr;
+    uint32_t type = 0;
+    int64_t ne0 = 0, ne1 = 0, ne2 = 0;
+};
+
+struct Ergo {
+    std::vector<std::unique_ptr<GgufFile>> files;
+    std::map<std::string, TensorRef> t;
+    int n_layer = 0, n_embd = 0, n_head = 0, n_head_kv = 0, head_dim = 0;
+    int n_ff = 0, n_ff_exp = 0, n_ff_shexp = 0, n_expert = 0, n_used = 0;
+    int n_vocab = 0, n_dense = 1, ctx = 2048, n_swa = 0;
+    float eps = 1e-6f, rope_base = 1e6f, w_scale = 1.0f;
+    bool w_norm = true;
+    std::vector<bool> swa;
+    int eos = -1;
+
+    // scratch
+    std::vector<float> x, xn, q, k, v, attn, tmp, ffn, moe, sh, h, logits;
+    std::vector<float> kv;   // [layer][kv_head][ctx][head_dim]
+    int64_t pos = 0;
+    int threads = 8;
+    double vram_gb = 0.0;
+    ergo::GpuExperts gpu;
+    size_t cache_max = 0;   // RAM expert cache (0: off; the page cache wins on this PC)
+    size_t cache_bytes = 0;
+    std::mutex cache_mu;
+    struct Cached { std::vector<uint8_t> up, down; };
+    std::unordered_map<int64_t, Cached> cache;
+    std::unordered_set<int64_t> seen;
+
+    void load(const std::string& first) {
+        // open the first shard and every shard it names (split.count)
+        files.emplace_back(std::make_unique<GgufFile>(first));
+        const auto* split = files[0]->get("split.count");
+        int n_split = split ? (int) split->u : 1;
+        std::string first_path = first;
+        const size_t dash = first_path.rfind("-00001-of-");
+        const size_t of = first_path.find("-of-", dash);
+        if (dash != std::string::npos && of != std::string::npos) {
+            const std::string prefix = first_path.substr(0, dash);
+            const std::string tail = first_path.substr(of + 4);   // "00007.gguf"
+            for (int i = 2; i <= n_split; ++i) {
+                char num[16];
+                std::snprintf(num, sizeof(num), "%05d", i);
+                files.emplace_back(std::make_unique<GgufFile>(prefix + "-" + num + "-of-" + tail));
+            }
+        }
+        for (auto& f : files)
+            for (const auto& ti : f->tensors()) {
+                TensorRef r;
+                r.file = f.get();
+                r.info = &ti;
+                r.data = f->tensor_data(ti);
+                r.type = ti.type;
+                r.ne0 = ti.shape.size() > 0 ? (int64_t) ti.shape[0] : 1;
+                r.ne1 = ti.shape.size() > 1 ? (int64_t) ti.shape[1] : 1;
+                r.ne2 = ti.shape.size() > 2 ? (int64_t) ti.shape[2] : 1;
+                t.emplace(ti.name, r);
+            }
+        const GgufFile& g = *files[0];
+        auto num = [&](const char* k, double d = -1) -> double {
+            const auto* v = g.get(k);
+            if (!v) {
+                if (d < 0) throw std::runtime_error(std::string("missing ") + k);
+                return d;
+            }
+            return v->num();
+        };
+        n_layer = (int) num("ergo.block_count");
+        n_embd = (int) num("ergo.embedding_length");
+        n_head = (int) num("ergo.attention.head_count");
+        n_head_kv = (int) num("ergo.attention.head_count_kv");
+        head_dim = (int) num("ergo.attention.key_length");
+        n_ff = (int) num("ergo.feed_forward_length");
+        n_ff_exp = (int) num("ergo.expert_feed_forward_length");
+        n_ff_shexp = (int) num("ergo.expert_shared_feed_forward_length", n_ff_exp);
+        n_expert = (int) num("ergo.expert_count");
+        n_used = (int) num("ergo.expert_used_count");
+        n_dense = (int) num("ergo.leading_dense_block_count", 1);
+        n_swa = (int) num("ergo.attention.sliding_window", 0);
+        eps = (float) num("ergo.attention.layer_norm_rms_epsilon", 1e-6);
+        rope_base = (float) num("ergo.rope.freq_base", 1e4);
+        w_scale = (float) num("ergo.expert_weights_scale", 1.0);
+        const auto* wn = g.get("ergo.expert_weights_norm");
+        w_norm = wn ? (wn->u != 0) : true;
+        const auto* eosv = g.get("tokenizer.ggml.eos_token_id");
+        eos = eosv ? (int) eosv->u : -1;
+        n_vocab = (int) t.at("token_embd.weight").ne1;
+        if (vram_gb > 0.0) {
+            std::string gerr;
+            if (!gpu.init(n_embd, n_ff_exp, vram_gb, gerr))
+                std::fprintf(stderr, "maya-ergo-cpu: GPU experts off (%s)\n", gerr.c_str());
+        }
+        const auto* sw = g.get("ergo.attention.sliding_window_pattern");
+        if (sw) {
+            for (const auto& it : sw->items) swa.push_back(it.u != 0);
+        }
+        if ((int) swa.size() < n_layer) swa.resize((size_t) n_layer, true);
+
+        x.assign((size_t) n_embd, 0.f);
+        xn.assign((size_t) n_embd, 0.f);
+        q.assign((size_t) n_head * head_dim + 2 * n_head_kv * head_dim, 0.f);
+        k.assign((size_t) n_head_kv * head_dim, 0.f);
+        v.assign((size_t) n_head_kv * head_dim, 0.f);
+        attn.assign((size_t) n_head * head_dim, 0.f);
+        tmp.assign((size_t) std::max(n_embd * 2, std::max(n_ff, n_ff_shexp)), 0.f);
+        ffn.assign((size_t) std::max(n_embd, n_ff), 0.f);
+        moe.assign((size_t) n_embd, 0.f);
+        sh.assign((size_t) n_embd, 0.f);
+        h.assign((size_t) std::max({n_ff, n_ff_exp, n_ff_shexp}), 0.f);
+        logits.assign((size_t) n_vocab, 0.f);
+        kv.assign((size_t) n_layer * 2 * n_head_kv * ctx * head_dim, 0.f);
+    }
+
+    const TensorRef& at(const std::string& n) const {
+        auto it = t.find(n);
+        if (it == t.end()) throw std::runtime_error("missing tensor " + n);
+        return it->second;
+    }
+
+    static void dequant_row(const TensorRef& w, int64_t row, int64_t k, float* out) {
+        const int el = 1, by = 1;
+        int elems = 1, bytes = 1;
+        if (!maya::block_geometry(w.type, elems, bytes)) throw std::runtime_error("type not supported");
+        (void) el; (void) by;
+        const uint8_t* p = w.data + row * ((k / elems) * bytes);
+        if (w.type == 0) {
+            std::memcpy(out, p, (size_t) k * 4);
+        } else if (w.type == 1) {
+            const uint16_t* h = reinterpret_cast<const uint16_t*>(p);
+            for (int64_t i = 0; i < k; ++i) {
+                const uint32_t b = (uint32_t) h[i];
+                const uint32_t sign = (b & 0x8000u) << 16, exp = (b >> 10) & 0x1f, man = b & 0x3ffu;
+                uint32_t bits;
+                if (exp == 0) bits = sign;
+                else if (exp == 31) bits = sign | 0x7f800000u | (man << 13);
+                else bits = sign | ((exp + 127 - 15) << 23) | (man << 13);
+                std::memcpy(out + i, &bits, 4);
+            }
+        } else if (w.type == 8) {   // Q8_0
+            for (int64_t i = 0; i < k; i += 32) {
+                const uint8_t* q = p + (i / 32) * 34;
+                uint16_t d16;
+                std::memcpy(&d16, q, 2);
+                const uint32_t b = (uint32_t) d16;
+                const uint32_t sign = (b & 0x8000u) << 16, exp = (b >> 10) & 0x1f, man = b & 0x3ffu;
+                uint32_t bits = exp == 0 ? sign : exp == 31 ? (sign | 0x7f800000u | (man << 13))
+                                                           : (sign | ((exp + 112) << 23) | (man << 13));
+                float d;
+                std::memcpy(&d, &bits, 4);
+                for (int j = 0; j < 32; ++j) out[i + j] = (float) (int8_t) q[2 + j] * d;
+            }
+        } else {
+            throw std::runtime_error("dequant_row: type " + std::string(maya::ggml_type_name(w.type)));
+        }
+    }
+
+    static void matvec(const TensorRef& w, int64_t k, int64_t rows, const float* x, float* out) {
+        int elems = 1, bytes = 1;
+        if (!maya::block_geometry(w.type, elems, bytes)) throw std::runtime_error("type not supported");
+        const size_t rb = (size_t) ((k / elems) * bytes);
+        if (w.type == 0) {
+            for (int64_t r = 0; r < rows; ++r) {
+                const float* row = reinterpret_cast<const float*>(w.data + r * rb);
+                float s = 0;
+                for (int64_t i = 0; i < k; ++i) s += row[i] * x[i];
+                out[r] = s;
+            }
+        } else if (w.type == 1) {
+            for (int64_t r = 0; r < rows; ++r) {
+                std::vector<float> row((size_t) k);
+                dequant_row(w, r, k, row.data());
+                float s = 0;
+                for (int64_t i = 0; i < k; ++i) s += row[(size_t) i] * x[i];
+                out[r] = s;
+            }
+        } else {
+            const int act_t = maya::ds4::gguf::iq_cpu_act_type((int) w.type);
+            if (act_t < 0) throw std::runtime_error("no CPU rows for type " + std::string(maya::ggml_type_name(w.type)));
+            std::vector<uint8_t> act((size_t) k * 4 + 256);
+            maya::ds4::gguf::iq_cpu_quant(act_t, x, (int) k, act.data());
+            const void* ap[1] = {act.data()};
+            float* op[1] = {out};
+            maya::ds4::gguf::iq_cpu_rows((int) w.type, w.data, rb, (int) k, ap, 1, op, 0, (int) rows);
+        }
+    }
+
+    void cached_expert(int il, int e, const uint8_t* up0, const uint8_t* dn0, size_t upb, size_t dnb,
+                       const uint8_t*& up, const uint8_t*& down) {
+        up = up0;
+        down = dn0;
+        if (cache_max == 0) return;
+        const int64_t key = ((int64_t) il << 32) | (uint32_t) e;
+        std::lock_guard<std::mutex> lock(cache_mu);
+        auto it = cache.find(key);
+        if (it != cache.end()) {
+            up = it->second.up.data();
+            down = it->second.down.data();
+            return;
+        }
+        if (!seen.insert(key).second) {   // second use: keep it
+            if (cache_bytes + upb + dnb <= cache_max) {
+                Cached c;
+                c.up.resize(upb);
+                c.down.resize(dnb);
+                std::memcpy(c.up.data(), up0, upb);
+                std::memcpy(c.down.data(), dn0, dnb);
+                drop_range(up0, upb);
+                drop_range(dn0, dnb);
+                cache_bytes += upb + dnb;
+                auto ins = cache.emplace(key, std::move(c)).first;
+                up = ins->second.up.data();
+                down = ins->second.down.data();
+            }
+        }
+    }
+
+    static void prefetch_range(const uint8_t* p, size_t n) {
+#if defined(__linux__)
+        static const size_t page = (size_t) sysconf(_SC_PAGESIZE);
+        const uintptr_t a = (uintptr_t) p & ~(uintptr_t) (page - 1);
+        const uintptr_t b = ((uintptr_t) p + n + page - 1) & ~(uintptr_t) (page - 1);
+        if (b > a) (void) madvise((void*) a, b - a, MADV_WILLNEED);
+#else
+        (void) p; (void) n;
+#endif
+    }
+
+    static void drop_range(const uint8_t* p, size_t n) {
+#if defined(__linux__)
+        static const size_t page = (size_t) sysconf(_SC_PAGESIZE);
+        const uintptr_t a = (uintptr_t) p & ~(uintptr_t) (page - 1);
+        const uintptr_t b = ((uintptr_t) p + n + page - 1) & ~(uintptr_t) (page - 1);
+        if (b > a) (void) madvise((void*) a, b - a, MADV_DONTNEED);
+#else
+        (void) p; (void) n;
+#endif
+    }
+
+    static void rmsnorm(const float* w, float* x, int64_t n, float eps) {
+        double ss = 0;
+        for (int64_t i = 0; i < n; ++i) ss += (double) x[i] * x[i];
+        const float r = 1.0f / std::sqrt((float) (ss / (double) n) + eps);
+        for (int64_t i = 0; i < n; ++i) x[i] = x[i] * r * w[i];
+    }
+
+    void rope(float* x, int n_head_, int pos_, int layer) {
+        if (!swa[(size_t) layer]) return;   // Ergo's global layers are NoPE
+        for (int h = 0; h < n_head_; ++h) {
+            float* p = x + (size_t) h * head_dim;
+            for (int i = 0; i < head_dim; i += 2) {
+                const float inv = std::pow(rope_base, -(float) i / (float) head_dim);
+                const float a = (float) pos_ * inv;
+                const float c = std::cos(a), s = std::sin(a);
+                const float x0 = p[i], x1 = p[i + 1];
+                p[i] = x0 * c - x1 * s;
+                p[i + 1] = x0 * s + x1 * c;
+            }
+        }
+    }
+
+    void forward_token(int tok, int pos_) {
+        pos = pos_;
+        const TensorRef& emb = at("token_embd.weight");
+        dequant_row(emb, tok, n_embd, x.data());
+
+        for (int il = 0; il < n_layer; ++il) {
+            const std::string b = "blk." + std::to_string(il) + ".";
+            std::vector<float> inpSA = x;
+
+            std::memcpy(xn.data(), x.data(), sizeof(float) * n_embd);
+            rmsnorm(reinterpret_cast<const float*>(at(b + "attn_norm.weight").data), xn.data(), n_embd, eps);
+
+            const TensorRef& qkv = at(b + "attn_qkv.weight");
+            matvec(qkv, n_embd, (int64_t) n_head * head_dim + 2 * n_head_kv * head_dim, xn.data(), q.data());
+            std::memcpy(k.data(), q.data() + (size_t) n_head * head_dim, sizeof(float) * n_head_kv * head_dim);
+            std::memcpy(v.data(), q.data() + (size_t) n_head * head_dim + (size_t) n_head_kv * head_dim,
+                        sizeof(float) * n_head_kv * head_dim);
+
+            const float* qn = reinterpret_cast<const float*>(at(b + "attn_q_norm.weight").data);
+            const float* kn = reinterpret_cast<const float*>(at(b + "attn_k_norm.weight").data);
+            for (int h = 0; h < n_head; ++h) rmsnorm(qn, q.data() + (size_t) h * head_dim, head_dim, eps);
+            for (int h = 0; h < n_head_kv; ++h) rmsnorm(kn, k.data() + (size_t) h * head_dim, head_dim, eps);
+            rope(q.data(), n_head, pos_, il);
+            rope(k.data(), n_head_kv, pos_, il);
+
+            // KV cache
+            const int64_t row = (int64_t) il * 2 * n_head_kv * ctx * head_dim;
+            const int64_t kv_off_v = (int64_t) n_head_kv * ctx * head_dim;
+            for (int h = 0; h < n_head_kv; ++h) {
+                std::memcpy(kv.data() + row + ((int64_t) h * ctx + pos_) * head_dim,
+                            k.data() + (size_t) h * head_dim, sizeof(float) * head_dim);
+                std::memcpy(kv.data() + row + kv_off_v + ((int64_t) h * ctx + pos_) * head_dim,
+                            v.data() + (size_t) h * head_dim, sizeof(float) * head_dim);
+            }
+
+            const int first = swa[(size_t) il] && n_swa > 0 ? std::max(0, pos_ - n_swa + 1) : 0;
+            for (int h = 0; h < n_head; ++h) {
+                const int kh = h / (n_head / n_head_kv);
+                const float* qh = q.data() + (size_t) h * head_dim;
+                float* oh = attn.data() + (size_t) h * head_dim;
+                std::vector<float> sc((size_t) (pos_ - first + 1));
+                float mx = -1e30f;
+                for (int p = first; p <= pos_; ++p) {
+                    const float* khp = kv.data() + row + ((int64_t) kh * ctx + p) * head_dim;
+                    float s = 0;
+                    for (int d = 0; d < head_dim; ++d) s += qh[d] * khp[d];
+                    s *= 1.0f / std::sqrt((float) head_dim);
+                    sc[(size_t) (p - first)] = s;
+                    mx = std::max(mx, s);
+                }
+                float sum = 0;
+                for (auto& s : sc) { s = std::exp(s - mx); sum += s; }
+                std::fill(oh, oh + head_dim, 0.f);
+                for (int p = first; p <= pos_; ++p) {
+                    const float w = sc[(size_t) (p - first)] / sum;
+                    const float* vhp = kv.data() + row + kv_off_v + ((int64_t) kh * ctx + p) * head_dim;
+                    for (int d = 0; d < head_dim; ++d) oh[d] += w * vhp[d];
+                }
+            }
+            matvec(at(b + "attn_output.weight"), (int64_t) n_head * head_dim, n_embd, attn.data(), ffn.data());
+            rmsnorm(reinterpret_cast<const float*>(at(b + "post_attention_norm.weight").data), ffn.data(), n_embd, eps);
+            const float* ars = reinterpret_cast<const float*>(at(b + "attn_resid_scale.weight").data);
+            for (int i = 0; i < n_embd; ++i) x[i] = ffn[i] + inpSA[i] * ars[i];
+
+            std::memcpy(xn.data(), x.data(), sizeof(float) * n_embd);
+            rmsnorm(reinterpret_cast<const float*>(at(b + "ffn_norm.weight").data), xn.data(), n_embd, eps);
+
+            if (il < n_dense) {
+                matvec(at(b + "ffn_up.weight"), n_embd, n_ff, xn.data(), h.data());
+                for (int i = 0; i < n_ff; ++i) h[i] = std::max(0.f, h[i]) * std::max(0.f, h[i]);
+                matvec(at(b + "ffn_down.weight"), n_ff, n_embd, h.data(), ffn.data());
+            } else {
+                // router
+                const TensorRef& gate = at(b + "ffn_gate_inp.weight");
+                std::vector<float> rw((size_t) n_expert);
+                const float* gb = reinterpret_cast<const float*>(at(b + "exp_probs_b.bias").data);
+                for (int e = 0; e < n_expert; ++e) {
+                    const float* row = reinterpret_cast<const float*>(gate.data + (size_t) e * n_embd * 4);
+                    float s = gb[e];
+                    for (int i = 0; i < n_embd; ++i) s += row[i] * xn[i];
+                    rw[(size_t) e] = 1.0f / (1.0f + std::exp(-s));
+                }
+                std::vector<int> idx((size_t) n_expert);
+                for (int e = 0; e < n_expert; ++e) idx[(size_t) e] = e;
+                std::partial_sort(idx.begin(), idx.begin() + n_used, idx.end(),
+                                  [&](int a, int c) { return rw[(size_t) a] > rw[(size_t) c]; });
+                float wsum = 0;
+                for (int j = 0; j < n_used; ++j) wsum += rw[(size_t) idx[(size_t) j]];
+                if (w_norm && wsum > 0) for (int j = 0; j < n_used; ++j) rw[(size_t) idx[(size_t) j]] /= wsum;
+                for (int j = 0; j < n_used; ++j) rw[(size_t) idx[(size_t) j]] *= w_scale;
+
+                std::fill(moe.begin(), moe.end(), 0.f);
+                const TensorRef& up = at(b + "ffn_up_exps.weight");
+                const TensorRef& down = at(b + "ffn_down_exps.weight");
+                const TensorRef& pn = at(b + "ffn_post_exp_norm.weight");
+                const size_t up_stride = (size_t) n_ff_exp * ((n_embd / 256) * 66);   // IQ2_XXS row bytes
+                const size_t dn_stride = (size_t) n_embd * ((n_ff_exp / 256) * 66);
+                (void) up_stride; (void) dn_stride;
+                for (int j = 0; j < n_used; ++j) {
+                    const int e = idx[(size_t) j];
+                    // expert e's up rows: [n_ff_exp][n_embd]
+                    TensorRef ue = up;
+                    int elems = 1, bytes = 1;
+                    maya::block_geometry(up.type, elems, bytes);
+                    const size_t up_rb = (size_t) ((n_embd / elems) * bytes);
+                    ue.data = up.data + (size_t) e * n_ff_exp * up_rb;
+                    matvec(ue, n_embd, n_ff_exp, xn.data(), h.data());
+                    for (int i = 0; i < n_ff_exp; ++i) h[i] = std::max(0.f, h[i]) * std::max(0.f, h[i]);
+                    TensorRef de = down;
+                    maya::block_geometry(down.type, elems, bytes);
+                    const size_t dn_rb = (size_t) ((n_ff_exp / elems) * bytes);
+                    de.data = down.data + (size_t) e * n_embd * dn_rb;
+                    matvec(de, n_ff_exp, n_embd, h.data(), ffn.data());
+                    rmsnorm(reinterpret_cast<const float*>(pn.data) + (size_t) e * n_embd, ffn.data(), n_embd, eps);
+                    const float w = rw[(size_t) e];
+                    for (int i = 0; i < n_embd; ++i) moe[i] += w * ffn[i];
+                }
+                // shared expert
+                matvec(at(b + "ffn_up_shexp.weight"), n_embd, n_ff_shexp, xn.data(), h.data());
+                for (int i = 0; i < n_ff_shexp; ++i) h[i] = std::max(0.f, h[i]) * std::max(0.f, h[i]);
+                matvec(at(b + "ffn_down_shexp.weight"), n_ff_shexp, n_embd, h.data(), sh.data());
+                rmsnorm(reinterpret_cast<const float*>(at(b + "ffn_post_shexp_norm.weight").data), sh.data(), n_embd, eps);
+                for (int i = 0; i < n_embd; ++i) ffn[i] = moe[i] + sh[i];
+            }
+
+            rmsnorm(reinterpret_cast<const float*>(at(b + "post_ffw_norm.weight").data), ffn.data(), n_embd, eps);
+            const float* frs = reinterpret_cast<const float*>(at(b + "ffn_resid_scale.weight").data);
+            for (int i = 0; i < n_embd; ++i) x[i] = ffn[i] + x[i] * frs[i];
+        }
+
+        rmsnorm(reinterpret_cast<const float*>(at("output_norm.weight").data), x.data(), n_embd, eps);
+        matvec(at("output.weight"), n_embd, n_vocab, x.data(), logits.data());
+    }
+
+
+    static void matvec_batch(const TensorRef& w, int64_t k, int64_t rows, const float* x, int nt, float* out) {
+        int elems = 1, bytes = 1;
+        if (!maya::block_geometry(w.type, elems, bytes)) throw std::runtime_error("type not supported");
+        const size_t rb = (size_t) ((k / elems) * bytes);
+        if (w.type == 0 || w.type == 1) {
+            for (int t = 0; t < nt; ++t) matvec(w, k, rows, x + (size_t) t * k, out + (size_t) t * rows);
+            return;
+        }
+        const int act_t = maya::ds4::gguf::iq_cpu_act_type((int) w.type);
+        if (act_t < 0) throw std::runtime_error("no CPU rows for type " + std::string(maya::ggml_type_name(w.type)));
+        std::vector<std::vector<uint8_t>> acts((size_t) nt);
+        std::vector<const void*> ap((size_t) nt);
+        std::vector<float*> op((size_t) nt);
+        for (int t = 0; t < nt; ++t) {
+            acts[(size_t) t].resize((size_t) k * 4 + 256);
+            maya::ds4::gguf::iq_cpu_quant(act_t, x + (size_t) t * k, (int) k, acts[(size_t) t].data());
+            ap[(size_t) t] = acts[(size_t) t].data();
+            op[(size_t) t] = out + (size_t) t * rows;
+        }
+        maya::ds4::gguf::iq_cpu_rows((int) w.type, w.data, rb, (int) k, ap.data(), nt, op.data(), 0, (int) rows);
+    }
+
+    void forward_batch(const std::vector<int>& ids, int pos0) {
+        const int T = (int) ids.size();
+        const int E = n_embd, H = n_head, HK = n_head_kv, D = head_dim;
+        const int Q = H * D, KV = HK * D, QKV = Q + 2 * KV;
+        const int FB = std::max(n_embd, n_ff);
+        std::vector<float> xb((size_t) T * E), xnb((size_t) T * E), qb((size_t) T * QKV);
+        std::vector<float> ab((size_t) T * Q), fb((size_t) T * FB), moe((size_t) T * E), shb((size_t) T * E);
+        std::vector<float> hb((size_t) T * std::max({n_ff, n_ff_exp, n_ff_shexp}));
+        const TensorRef& emb = at("token_embd.weight");
+        for (int t = 0; t < T; ++t) dequant_row(emb, ids[(size_t) t], E, xb.data() + (size_t) t * E);
+
+        for (int il = 0; il < n_layer; ++il) {
+            const std::string b = "blk." + std::to_string(il) + ".";
+            const std::vector<float> inpSA = xb;
+            for (int t = 0; t < T; ++t) {
+                std::memcpy(xnb.data() + (size_t) t * E, xb.data() + (size_t) t * E, sizeof(float) * E);
+                rmsnorm(reinterpret_cast<const float*>(at(b + "attn_norm.weight").data),
+                        xnb.data() + (size_t) t * E, E, eps);
+            }
+            matvec_batch(at(b + "attn_qkv.weight"), E, QKV, xnb.data(), T, qb.data());
+            const float* qn = reinterpret_cast<const float*>(at(b + "attn_q_norm.weight").data);
+            const float* kn = reinterpret_cast<const float*>(at(b + "attn_k_norm.weight").data);
+            for (int t = 0; t < T; ++t) {
+                float* q = qb.data() + (size_t) t * QKV;
+                float* k = q + Q;
+                float* v = k + KV;
+                for (int h = 0; h < H; ++h) rmsnorm(qn, q + (size_t) h * D, D, eps);
+                for (int h = 0; h < HK; ++h) rmsnorm(kn, k + (size_t) h * D, D, eps);
+                rope(q, H, pos0 + t, il);
+                rope(k, HK, pos0 + t, il);
+                const int64_t row = (int64_t) il * 2 * HK * ctx * D;
+                const int64_t kv_off_v = (int64_t) HK * ctx * D;
+                for (int h = 0; h < HK; ++h) {
+                    std::memcpy(kv.data() + row + ((int64_t) h * ctx + pos0 + t) * D,
+                                k + (size_t) h * D, sizeof(float) * D);
+                    std::memcpy(kv.data() + row + kv_off_v + ((int64_t) h * ctx + pos0 + t) * D,
+                                v + (size_t) h * D, sizeof(float) * D);
+                }
+            }
+            // causal attention, one token after another
+            const int64_t row = (int64_t) il * 2 * HK * ctx * D;
+            const int64_t kv_off_v = (int64_t) HK * ctx * D;
+            for (int t = 0; t < T; ++t) {
+                const float* q = qb.data() + (size_t) t * QKV;
+                const int first = swa[(size_t) il] && n_swa > 0 ? std::max(0, pos0 + t - n_swa + 1) : 0;
+                for (int h = 0; h < H; ++h) {
+                    const int kh = h / (H / HK);
+                    const float* qh = q + (size_t) h * D;
+                    float* oh = ab.data() + (size_t) t * Q + (size_t) h * D;
+                    std::vector<float> sc((size_t) (pos0 + t - first + 1));
+                    float mx = -1e30f;
+                    for (int p = first; p <= pos0 + t; ++p) {
+                        const float* khp = kv.data() + row + ((int64_t) kh * ctx + p) * D;
+                        float s = 0;
+                        for (int d = 0; d < D; ++d) s += qh[d] * khp[d];
+                        s *= 1.0f / std::sqrt((float) D);
+                        sc[(size_t) (p - first)] = s;
+                        mx = std::max(mx, s);
+                    }
+                    float sum = 0;
+                    for (auto& s : sc) { s = std::exp(s - mx); sum += s; }
+                    std::fill(oh, oh + D, 0.f);
+                    for (int p = first; p <= pos0 + t; ++p) {
+                        const float w = sc[(size_t) (p - first)] / sum;
+                        const float* vhp = kv.data() + row + kv_off_v + ((int64_t) kh * ctx + p) * D;
+                        for (int d = 0; d < D; ++d) oh[d] += w * vhp[d];
+                    }
+                }
+            }
+            matvec_batch(at(b + "attn_output.weight"), Q, E, ab.data(), T, fb.data());
+            const float* ars = reinterpret_cast<const float*>(at(b + "attn_resid_scale.weight").data);
+            for (int t = 0; t < T; ++t) {
+                rmsnorm(reinterpret_cast<const float*>(at(b + "post_attention_norm.weight").data),
+                        fb.data() + (size_t) t * E, E, eps);
+                for (int i = 0; i < E; ++i)
+                    xb[(size_t) t * E + i] = fb[(size_t) t * E + i] + inpSA[(size_t) t * E + i] * ars[i];
+                std::memcpy(xnb.data() + (size_t) t * E, xb.data() + (size_t) t * E, sizeof(float) * E);
+                rmsnorm(reinterpret_cast<const float*>(at(b + "ffn_norm.weight").data),
+                        xnb.data() + (size_t) t * E, E, eps);
+            }
+
+            if (il < n_dense) {
+                matvec_batch(at(b + "ffn_up.weight"), E, n_ff, xnb.data(), T, hb.data());
+                for (int t = 0; t < T; ++t)
+                    for (int i = 0; i < n_ff; ++i) {
+                        float& v = hb[(size_t) t * n_ff + i];
+                        v = std::max(0.f, v) * std::max(0.f, v);
+                    }
+                matvec_batch(at(b + "ffn_down.weight"), n_ff, E, hb.data(), T, fb.data());
+                std::memcpy(moe.data(), fb.data(), sizeof(float) * (size_t) T * E);
+            } else {
+                const TensorRef& gate = at(b + "ffn_gate_inp.weight");
+                const float* gb = reinterpret_cast<const float*>(at(b + "exp_probs_b.bias").data);
+                std::vector<float> rw((size_t) T * n_expert);
+                std::vector<int> sel((size_t) T * n_used);
+                std::vector<float> wsel((size_t) T * n_used);
+                for (int t = 0; t < T; ++t) {
+                    for (int e = 0; e < n_expert; ++e) {
+                        const float* grow = reinterpret_cast<const float*>(gate.data + (size_t) e * E * 4);
+                        float s = gb[e];
+                        for (int i = 0; i < E; ++i) s += grow[i] * xnb[(size_t) t * E + i];
+                        rw[(size_t) t * n_expert + e] = 1.0f / (1.0f + std::exp(-s));
+                    }
+                    std::vector<int> idx((size_t) n_expert);
+                    for (int e = 0; e < n_expert; ++e) idx[(size_t) e] = e;
+                    std::partial_sort(idx.begin(), idx.begin() + n_used, idx.end(),
+                                      [&](int a, int c) { return rw[(size_t) t * n_expert + a] > rw[(size_t) t * n_expert + c]; });
+                    float wsum = 0;
+                    for (int j = 0; j < n_used; ++j) wsum += rw[(size_t) t * n_expert + idx[(size_t) j]];
+                    for (int j = 0; j < n_used; ++j) {
+                        const int e = idx[(size_t) j];
+                        float w = rw[(size_t) t * n_expert + e];
+                        if (w_norm && wsum > 0) w /= wsum;
+                        sel[(size_t) t * n_used + j] = e;
+                        wsel[(size_t) t * n_used + j] = w * w_scale;
+                    }
+                }
+                std::fill(moe.begin(), moe.end(), 0.f);
+                const TensorRef& up = at(b + "ffn_up_exps.weight");
+                const TensorRef& down = at(b + "ffn_down_exps.weight");
+                const TensorRef& pn = at(b + "ffn_post_exp_norm.weight");
+                int up_elems = 1, up_bytes = 1, dn_elems = 1, dn_bytes = 1;
+                maya::block_geometry(up.type, up_elems, up_bytes);
+                maya::block_geometry(down.type, dn_elems, dn_bytes);
+                const size_t up_rb = (size_t) ((E / up_elems) * up_bytes);
+                const size_t dn_rb = (size_t) ((n_ff_exp / dn_elems) * dn_bytes);
+                struct Group {
+                    int e = 0;
+                    std::vector<std::pair<int, float>> ents;
+                    std::vector<float> d;
+                };
+                std::vector<Group> groups;
+                {
+                    std::map<int, std::vector<std::pair<int, float>>> by_e;
+                    for (int t = 0; t < T; ++t)
+                        for (int j = 0; j < n_used; ++j)
+                            by_e[sel[(size_t) t * n_used + j]].emplace_back(t, wsel[(size_t) t * n_used + j]);
+                    for (auto& kvp : by_e) groups.push_back({kvp.first, std::move(kvp.second), {}});
+                }
+                std::atomic<size_t> next{0};
+                auto worker = [&] {
+                    std::vector<float> ubuf;
+                    std::vector<std::vector<uint8_t>> acts, dacts;
+                    std::vector<const void*> ap, dap;
+                    std::vector<float*> op, dop;
+                    while (true) {
+                        const size_t gi = next.fetch_add(1, std::memory_order_relaxed);
+                        if (gi >= groups.size()) break;
+                        Group& g = groups[gi];
+                        const int e = g.e;
+                        const int nt = (int) g.ents.size();
+                        ubuf.assign((size_t) nt * n_ff_exp, 0.f);
+                        g.d.assign((size_t) nt * E, 0.f);
+                        const uint8_t* up0 = up.data + (size_t) e * n_ff_exp * up_rb;
+                        const uint8_t* dn0 = down.data + (size_t) e * E * dn_rb;
+                        const uint8_t* up_data = up0;
+                        const uint8_t* dn_data = dn0;
+                        cached_expert(il, e, up0, dn0, (size_t) n_ff_exp * up_rb, (size_t) E * dn_rb,
+                                      up_data, dn_data);
+                        if (T == 1 && gpu.on() && nt == 1 && up.type == 16 && down.type == 16) {
+                            const int t = g.ents[0].first;
+                            if (gpu.run(il, e, up_data, dn_data, (size_t) n_ff_exp * up_rb, (size_t) E * dn_rb,
+                                        xnb.data() + (size_t) t * E, g.d.data())) {
+                                rmsnorm(reinterpret_cast<const float*>(pn.data) + (size_t) e * E,
+                                        g.d.data(), E, eps);
+                                continue;
+                            }
+                        }
+                        TensorRef ue = up;
+                        ue.data = up_data;
+                        TensorRef de = down;
+                        de.data = dn_data;
+                        prefetch_range(up_data, (size_t) n_ff_exp * up_rb);
+                        prefetch_range(dn_data, (size_t) E * dn_rb);
+                        if (gi + 1 < groups.size()) {
+                            const int ne = groups[gi + 1].e;
+                            prefetch_range(up.data + (size_t) ne * n_ff_exp * up_rb, (size_t) n_ff_exp * up_rb);
+                            prefetch_range(down.data + (size_t) ne * E * dn_rb, (size_t) E * dn_rb);
+                        }
+                        const int act_t = maya::ds4::gguf::iq_cpu_act_type((int) up.type);
+                        acts.assign((size_t) nt, {});
+                        ap.assign((size_t) nt, nullptr);
+                        op.assign((size_t) nt, nullptr);
+                        for (int k = 0; k < nt; ++k) {
+                            acts[(size_t) k].resize((size_t) E * 4 + 256);
+                            maya::ds4::gguf::iq_cpu_quant(act_t, xnb.data() + (size_t) g.ents[(size_t) k].first * E, E,
+                                                         acts[(size_t) k].data());
+                            ap[(size_t) k] = acts[(size_t) k].data();
+                            op[(size_t) k] = ubuf.data() + (size_t) k * n_ff_exp;
+                        }
+                        maya::ds4::gguf::iq_cpu_rows((int) up.type, ue.data, up_rb, E, ap.data(), nt, op.data(), 0, n_ff_exp);
+                        for (int k = 0; k < nt; ++k)
+                            for (int i = 0; i < n_ff_exp; ++i) {
+                                float& v = ubuf[(size_t) k * n_ff_exp + i];
+                                v = std::max(0.f, v) * std::max(0.f, v);
+                            }
+                        const int dact = maya::ds4::gguf::iq_cpu_act_type((int) down.type);
+                        dacts.assign((size_t) nt, {});
+                        dap.assign((size_t) nt, nullptr);
+                        dop.assign((size_t) nt, nullptr);
+                        for (int k = 0; k < nt; ++k) {
+                            dacts[(size_t) k].resize((size_t) n_ff_exp * 4 + 256);
+                            maya::ds4::gguf::iq_cpu_quant(dact, ubuf.data() + (size_t) k * n_ff_exp, n_ff_exp,
+                                                         dacts[(size_t) k].data());
+                            dap[(size_t) k] = dacts[(size_t) k].data();
+                            dop[(size_t) k] = g.d.data() + (size_t) k * E;
+                        }
+                        maya::ds4::gguf::iq_cpu_rows((int) down.type, de.data, dn_rb, n_ff_exp, dap.data(), nt, dop.data(), 0, E);
+                        for (int k = 0; k < nt; ++k)
+                            rmsnorm(reinterpret_cast<const float*>(pn.data) + (size_t) e * E,
+                                    g.d.data() + (size_t) k * E, E, eps);
+                    }
+                };
+                const int n_threads = std::max(1, std::min<int>(threads, (int) groups.size()));
+                std::vector<std::thread> pool;
+                for (int i = 0; i < n_threads; ++i) pool.emplace_back(worker);
+                for (auto& th : pool) th.join();
+                for (const auto& g : groups)
+                    for (int k = 0; k < (int) g.ents.size(); ++k) {
+                        const int t = g.ents[(size_t) k].first;
+                        const float w = g.ents[(size_t) k].second;
+                        for (int i = 0; i < E; ++i) moe[(size_t) t * E + i] += w * g.d[(size_t) k * E + i];
+                    }
+                // shared expert
+                matvec_batch(at(b + "ffn_up_shexp.weight"), E, n_ff_shexp, xnb.data(), T, hb.data());
+                for (int t = 0; t < T; ++t)
+                    for (int i = 0; i < n_ff_shexp; ++i) {
+                        float& v = hb[(size_t) t * n_ff_shexp + i];
+                        v = std::max(0.f, v) * std::max(0.f, v);
+                    }
+                matvec_batch(at(b + "ffn_down_shexp.weight"), n_ff_shexp, E, hb.data(), T, shb.data());
+                for (int t = 0; t < T; ++t) {
+                    rmsnorm(reinterpret_cast<const float*>(at(b + "ffn_post_shexp_norm.weight").data),
+                            shb.data() + (size_t) t * E, E, eps);
+                    for (int i = 0; i < E; ++i) moe[(size_t) t * E + i] += shb[(size_t) t * E + i];
+                }
+            }
+
+            const float* frs = reinterpret_cast<const float*>(at(b + "ffn_resid_scale.weight").data);
+            for (int t = 0; t < T; ++t) {
+                rmsnorm(reinterpret_cast<const float*>(at(b + "post_ffw_norm.weight").data),
+                        moe.data() + (size_t) t * E, E, eps);
+                for (int i = 0; i < E; ++i)
+                    xb[(size_t) t * E + i] = moe[(size_t) t * E + i] + xb[(size_t) t * E + i] * frs[i];
+            }
+        }
+        const int last = T - 1;
+        rmsnorm(reinterpret_cast<const float*>(at("output_norm.weight").data), xb.data() + (size_t) last * E, E, eps);
+        matvec(at("output.weight"), E, n_vocab, xb.data() + (size_t) last * E, logits.data());
+    }
+
+    int greedy() const {
+        int best = 0;
+        for (int i = 1; i < n_vocab; ++i) if (logits[(size_t) i] > logits[(size_t) best]) best = i;
+        return best;
+    }
+
+    int pick(const std::map<std::string, double>& keys, std::mt19937& rng) const {
+        const double temp = keys.count("temperature") ? keys.at("temperature") : 0.0;
+        if (temp <= 0.0) return greedy();
+        int top_k = keys.count("top_k") ? (int) keys.at("top_k") : 0;
+        const double top_p = keys.count("top_p") ? keys.at("top_p") : 1.0;
+        std::vector<int> idx((size_t) n_vocab);
+        for (int i = 0; i < n_vocab; ++i) idx[(size_t) i] = i;
+        std::sort(idx.begin(), idx.end(), [&](int a, int b) { return logits[(size_t) a] > logits[(size_t) b]; });
+        if (top_k > 0 && top_k < n_vocab) idx.resize((size_t) top_k);
+        std::vector<double> p(idx.size());
+        double mx = -1e30;
+        for (size_t i = 0; i < idx.size(); ++i) mx = std::max(mx, (double) logits[(size_t) idx[i]]);
+        double sum = 0;
+        for (size_t i = 0; i < idx.size(); ++i) {
+            p[i] = std::exp(((double) logits[(size_t) idx[i]] - mx) / temp);
+            sum += p[i];
+        }
+        for (auto& v : p) v /= sum;
+        if (top_p < 1.0) {
+            double c = 0;
+            size_t keep = p.size();
+            for (size_t i = 0; i < p.size(); ++i) {
+                c += p[i];
+                if (c >= top_p) { keep = i + 1; break; }
+            }
+            p.resize(keep);
+            idx.resize(keep);
+            sum = 0;
+            for (double v : p) sum += v;
+            for (auto& v : p) v /= sum;
+        }
+        std::discrete_distribution<int> dist(p.begin(), p.end());
+        return idx[(size_t) dist(rng)];
+    }
+};
+
+std::vector<int> parse_ids(const std::string& s) {
+    std::vector<int> v;
+    const char* p = s.c_str();
+    while (*p) {
+        if (*p == ',' || *p == ' ') { ++p; continue; }
+        char* e = nullptr;
+        long x = std::strtol(p, &e, 10);
+        if (e == p) throw std::runtime_error("bad ids");
+        v.push_back((int) x);
+        p = e;
+    }
+    return v;
+}
+
+bool parse_gen(const std::string& line, int& max_new, std::map<std::string, double>& keys,
+               std::vector<int>& ids) {
+    std::istringstream is(line);
+    std::string cmd;
+    if (!(is >> cmd) || cmd != "GEN") return false;
+    if (!(is >> max_new)) return false;
+    std::string p;
+    while (is >> p) {
+        const size_t eq = p.find('=');
+        if (eq != std::string::npos) {
+            try { keys[p.substr(0, eq)] = std::stod(p.substr(eq + 1)); } catch (...) { return false; }
+        } else {
+            for (int id : parse_ids(p)) ids.push_back(id);
+        }
+    }
+    return !ids.empty();
+}
+
+long long ms_between(const std::chrono::steady_clock::time_point& a,
+                     const std::chrono::steady_clock::time_point& b) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count();
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::string model, ids_s = "1", out;
+    int n = 1, ctx = 2048, eos = -1;
+    bool serve = false, batch = true;
+    int threads = 8;
+    double cache_gb = 0.0;
+    double vram_gb = 0.0;
+    try {
+        for (int i = 1; i < argc; ++i) {
+            std::string a = argv[i];
+            auto next = [&]() -> std::string {
+                if (++i >= argc) throw std::runtime_error("missing value");
+                return argv[i];
+            };
+            if (a == "--serve") serve = true;
+            else if (a == "--no-batch") batch = false;
+            else if (a == "--model") model = next();
+            else if (a == "--ids") ids_s = next();
+            else if (a == "--n") n = std::stoi(next());
+            else if (a == "--ctx" || a == "--max-context") ctx = std::stoi(next());
+            else if (a == "--out") out = next();
+            else if (a == "--eos") eos = std::stoi(next());
+            else if (a == "--gpus") { (void) next(); }
+            else if (a == "--threads") threads = std::max(1, std::stoi(next()));
+            else if (a == "--expert-cache-gb") cache_gb = std::max(0.0, std::stod(next()));
+            else if (a == "--vram-cache-gb") vram_gb = std::max(0.0, std::stod(next()));
+            else throw std::runtime_error("unknown option " + a);
+        }
+        Ergo m;
+        m.ctx = ctx;
+        m.threads = threads;
+        m.cache_max = (size_t) (cache_gb * 1024.0 * 1024.0 * 1024.0);
+        m.vram_gb = vram_gb;
+        m.load(model);
+        if (eos >= 0) m.eos = eos;
+
+        if (!serve) {
+            std::vector<int> ids = parse_ids(ids_s);
+            if (ids.empty()) ids.push_back(1);
+            if (batch) {
+                m.forward_batch(ids, 0);
+            } else {
+                for (size_t i = 0; i < ids.size(); ++i) m.forward_token(ids[i], (int) i);
+            }
+            for (int i = 0; i < n; ++i) {
+                int tok = m.greedy();
+                std::printf("%d\n", tok);
+                std::fflush(stdout);
+                if (tok == m.eos) break;
+                m.forward_batch(std::vector<int>{tok}, (int) (ids.size() + i));
+            }
+            if (!out.empty()) {
+                std::ofstream f(out, std::ios::binary);
+                f.write(reinterpret_cast<const char*>(m.logits.data()), (std::streamsize) m.logits.size() * 4);
+            }
+            return 0;
+        }
+
+        // Maya's engine protocol: INFO / READY, then GEN, T, DONE; QUIT.
+        std::printf("INFO engine=maya-ergo-cpu ssd=1\n");
+        std::printf("READY %d stop\n", ctx);
+        std::fflush(stdout);
+        std::mt19937 rng(1234567);
+        for (std::string line; std::getline(std::cin, line);) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line == "QUIT") break;
+            if (line == "STOP" || line.empty()) continue;
+            if (line.rfind("GEN ", 0) != 0) {
+                std::printf("ERR unknown command\n");
+                std::fflush(stdout);
+                continue;
+            }
+            int max_new = 0;
+            std::map<std::string, double> keys;
+            std::vector<int> ids;
+            if (!parse_gen(line, max_new, keys, ids) || (int) ids.size() >= ctx) {
+                std::printf("ERR bad GEN\n");
+                std::fflush(stdout);
+                continue;
+            }
+            if (keys.count("seed")) rng.seed((uint32_t) (int64_t) keys.at("seed"));
+            const auto t0 = std::chrono::steady_clock::now();
+            try {
+                m.forward_batch(ids, 0);
+            } catch (const std::exception& e) {
+                std::printf("ERR %s\n", e.what());
+                std::fflush(stdout);
+                continue;
+            }
+            const auto t1 = std::chrono::steady_clock::now();
+            int generated = 0;
+            const char* reason = "length";
+            for (int g = 0; g < max_new && (int) ids.size() + g < ctx; ++g) {
+                int tok = m.pick(keys, rng);
+                std::printf("T %d\n", tok);
+                std::fflush(stdout);
+                ++generated;
+                if (tok == m.eos) { reason = "stop"; break; }
+                try {
+                    m.forward_batch(std::vector<int>{tok}, (int) (ids.size() + g));
+                } catch (const std::exception& e) {
+                    std::printf("ERR %s\n", e.what());
+                    std::fflush(stdout);
+                    reason = "error";
+                    break;
+                }
+            }
+            const auto t2 = std::chrono::steady_clock::now();
+            std::printf("DONE %d %zu %lld %lld %s\n", generated, ids.size(),
+                        ms_between(t0, t1), ms_between(t1, t2), reason);
+            std::fflush(stdout);
+        }
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "maya-ergo-cpu: %s\n", e.what());
+        return 1;
+    }
+    return 0;
+}

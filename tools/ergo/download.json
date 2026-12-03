@@ -1,0 +1,31 @@
+{
+ "_": "Amazon Ergo (Amazon-FMR/Ergo, 1.1T total, ~55B active) on maya-ergo. This table pins the IQ2_XXS onecard GGUF set from HumanjavaEnterprises/Ergo-upstream-GGUF (7 shards, ~285 GB) and the tokenizer/chat template from Amazon's own repo. The setup offers the download once these files are present here; a file already in the model folder is checked by size and sha256, never downloaded again.",
+ "name": "Ergo-IQ2_XXS",
+ "quant": "iq2_xxs",
+ "repo": "HumanjavaEnterprises/Ergo-upstream-GGUF",
+ "revision": "084a733da485e6a8e6e26f46ee491f701da83754",
+ "folder": "",
+ "license": "Amazon Ergo Open-Weights License",
+ "about": "IQ2_XXS onecard (7 shards): routed experts ~1.9 bpw, non-routed Q8_0; 1.1T parameters, 55B active; text only",
+ "download_gb": 285.06,
+ "files": {
+  "Ergo-IQ2_XXS-onecard-00001-of-00007.gguf": [44080329952, "fa4f1789452061a7609d18d62b821181758108c5d0c5280f1d5d05b6b4b70b6c"],
+  "Ergo-IQ2_XXS-onecard-00002-of-00007.gguf": [44136889568, "9249ef1a892d6d32ecbfa9365db58af1fc6742c426c9a1f52f25591a6e6e42a5"],
+  "Ergo-IQ2_XXS-onecard-00003-of-00007.gguf": [44136889568, "2eb07968be3c0a741fd3bcc7a44447ebe6eae98cff52d83befe6248d8546b00d"],
+  "Ergo-IQ2_XXS-onecard-00004-of-00007.gguf": [44136889568, "4bf76dde5dae67c5d4288a8ef607e53dcb9950d258eba67600ce23cd104dd991"],
+  "Ergo-IQ2_XXS-onecard-00005-of-00007.gguf": [44136889568, "82a1d40540334dbc7b60cd4bff3a472439cbff18330507a218c6d80d7c0df949"],
+  "Ergo-IQ2_XXS-onecard-00006-of-00007.gguf": [44136889568, "886b6699f2f52101a14977f36c944cdba6e50e789a9303fffca1f03ca6bf986b"],
+  "Ergo-IQ2_XXS-onecard-00007-of-00007.gguf": [20276261696, "82c026140ae74b45aeb3d116161dfb1d5b3b0186f9bc0607a201ae192514751b"]
+ },
+ "gguf": "Ergo-IQ2_XXS-onecard-00001-of-00007.gguf",
+ "tokenizer": {
+  "_": "Amazon-FMR/Ergo's tokenizer.json (the byte-level BPE with its control/user-defined tokens) and chat_template.jinja.",
+  "repo": "Amazon-FMR/Ergo",
+  "revision": "746d7568105afa62f08e88f7632cef007897e1be",
+  "folder": "",
+  "files": {
+   "tokenizer.json": [33604895, "c93b11a3d64e1cd925d2264178fce1741f31bf44d20ee1f2259ea2bdd01f8282"],
+   "chat_template.jinja": [5978, "e97f1384e4a5379843a16a329a5eb049e1ee51d4018525bd96685cfe389e871a"]
+  }
+ }
+}

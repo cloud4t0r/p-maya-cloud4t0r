@@ -44,6 +44,7 @@ IDS = {
     "hy4-flash-maya-s": ("hy4", "maya-s", "Hy4-Flash · Maya-S"),
     "hy4-flash-maya-m": ("hy4", "maya-m", "Hy4-Flash · Maya-M"),
     "hy4-flash-maya-l": ("hy4", "maya-l", "Hy4-Flash · Maya-L"),
+    "ergo-iq2_xxs": ("ergo", "iq2_xxs", "Ergo · IQ2_XXS"),
     # (Ling-3.2-air: Maya-M and Maya-L are named here and offered once their files exist - tools/test_setup_ling.py)
     "ling-3.2-air-maya-s": ("ling", "maya-s", "Ling-3.2-air · Maya-S"),
     "ling-3.2-air-maya-m": ("ling", "maya-m", "Ling-3.2-air · Maya-M"),
@@ -67,6 +68,7 @@ class ModelDefaults(unittest.TestCase):
         self.assertEqual(Q.MODEL_DEFAULTS["deepseek"], ({"temperature": 1.0, "top_p": 1.0}, "high"))
         self.assertEqual(Q.MODEL_DEFAULTS["minimax"], ({"temperature": 1.0, "top_p": 0.95}, "auto"))
         self.assertEqual(Q.MODEL_DEFAULTS["qwen"], ({"temperature": 1.0, "top_p": 0.95, "top_k": 20}, "xhigh"))
+        self.assertEqual(Q.MODEL_DEFAULTS["ergo"], ({"temperature": 1.0, "top_p": 0.99}, "high"))
         self.assertEqual((maya.QWEN_SAMPLING, maya.QWEN_EFFORT), Q.MODEL_DEFAULTS["qwen"])
         self.assertEqual(Q.model_defaults({"exe": "/b/maya", "args": ["--pack", "/p", "--ple-gguf", "/g"]}),
                          ({"temperature": 1.0, "top_p": 0.95, "top_k": 20}, "xhigh"))

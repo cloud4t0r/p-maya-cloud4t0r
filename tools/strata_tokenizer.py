@@ -253,6 +253,8 @@ class Tokenizer:
         without it, a GLM pack was split the qwen35 way - every number one digit a token where GLM groups up to three
         (#27: numbers came back garbled in long prompts).  No tokenizer.json (never written by extract): qwen35."""
         t = pathlib.Path(path)
+        if (t / "tokenizer.json").exists() and not (t / "vocab.json").exists():
+            return HFTokenizer(t / "tokenizer.json")
         vocab = json.loads((t / "vocab.json").read_text(encoding="utf-8"))
         tokens = [None] * len(vocab)
         for s, i in vocab.items():
@@ -442,6 +444,47 @@ class Tokenizer:
 
     def decode(self, ids: list[int], errors: str = "replace") -> str:
         return b"".join(self.token_bytes(i) for i in ids).decode("utf-8", errors=errors)
+
+
+# ------------------------------------------------------------------ Hugging Face tokenizer.json
+class HFTokenizer:
+    """A tokenizer.json the `tokenizers` package can load (Ergo's byte-level BPE, with
+    added control/user-defined tokens).  It exposes the small surface serve/server.py
+    uses: encode / decode / token_bytes / special_tokens / special_ids.
+
+    `parse_special` is accepted for the callers' signature; `tokenizers` itself always
+    matches the file's added tokens, which is what the chat templates need.
+    """
+
+    def __init__(self, path):
+        from tokenizers import Tokenizer as _HF
+        self._t = _HF.from_file(str(path))
+        self.tokens = []
+        self.ids = {}
+        self.token_types = None
+        self.aliases = {}
+        self.special_tokens = {}
+        self.special_ids = {}
+        for i, tok in self._t.get_added_tokens_decoder().items():
+            if getattr(tok, "special", False):
+                self.special_tokens[tok.content] = i
+                self.special_ids[tok.content] = i
+        self.vocab_size = self._t.get_vocab_size(with_added_tokens=True)
+
+    def encode(self, text: str, parse_special: bool = False, plain=()) -> list[int]:
+        return self._t.encode(text).ids
+
+    def _encode_segment(self, text: str) -> list[int]:
+        return self.encode(text)
+
+    def token_bytes(self, i: int) -> bytes:
+        return self._t.decode([i], skip_special_tokens=False).encode("utf-8")
+
+    def decode(self, ids, errors: str = "replace") -> str:
+        return self._t.decode(list(ids), skip_special_tokens=False)
+
+    def corruption_note(self) -> str:
+        return ""
 
 
 # ------------------------------------------------------------------ the pack's tokenizer/ directory

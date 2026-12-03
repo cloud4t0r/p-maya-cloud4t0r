@@ -217,6 +217,12 @@ if(MAYA_ENABLE_SYCL)
     add_test(NAME sycl_compat_test COMMAND sycl_compat_test)
   endif()
 endif()
+# POC: Amazon Ergo on the CPU, experts read in place from the mapped GGUF (src/ergo/ergo_cpu.cpp)
+add_executable(maya-ergo-cpu src/ergo/ergo_cpu.cpp src/ergo/ergo_gpu.cpp src/ds4/ds4_iq_cpu.cpp src/ds4/ds4_gguf_cpu.cpp)
+target_include_directories(maya-ergo-cpu PRIVATE include src src/ds4 src/hy4 third_party/ggml)
+target_link_libraries(maya-ergo-cpu PRIVATE maya_kernels_cpu Threads::Threads)
+target_compile_definitions(maya-ergo-cpu PRIVATE MAYA_DS4_IQ_ONLY DS4_IQ_MIN_FORMS)
+set_target_properties(maya-ergo-cpu PROPERTIES CXX_STANDARD 20)
 # The test suite and the micro benchmarks live in tests/ and bench/micro/, which the published source leaves out.
 set(_maya_tests_default OFF)
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/bench/micro)
@@ -1211,9 +1217,18 @@ if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)
                                                   third_party/ggml)
       target_link_libraries(maya-hy4 PRIVATE maya_kernels_cpu ${_maya_gpu_runtime_target} ${_maya_gpu_blas_target}
                                              Threads::Threads)
-      # (DS4_IQ_MIN_FORMS: on AMD the K-quants' minimum term rounded one way in the token and the window kernels -
-      #  ds4_iq.cu's kMinG ..; a verify window's rows are then the rows the tokens get one at a time)
       target_compile_definitions(maya-hy4 PRIVATE MAYA_DS4_IQ_ONLY DS4_IQ_MIN_FORMS)
+      if(MAYA_ENABLE_HIP)
+        # POC: Ergo's routed experts on the GPU (HIP), with a VRAM blob cache; the CPU keeps the prompt path
+        add_executable(maya-ergo src/ergo/ergo_cpu.cpp src/ergo/ergo_gpu.cpp src/ergo/ergo_gpu_hip.cu src/ds4/ds4_iq.cu
+                                  src/ds4/ds4_iq_cpu.cpp src/ds4/ds4_gguf_cpu.cpp)
+        target_include_directories(maya-ergo PRIVATE ${_maya_gpu_include_directories} include src src/ds4 src/hy4
+                                                    third_party/ggml)
+        target_link_libraries(maya-ergo PRIVATE maya_kernels_cpu ${_maya_gpu_runtime_target} ${_maya_gpu_blas_target}
+                                               Threads::Threads)
+        target_compile_definitions(maya-ergo PRIVATE MAYA_ERGO_HIP=1 MAYA_DS4_IQ_ONLY DS4_IQ_MIN_FORMS)
+        set_target_properties(maya-ergo PROPERTIES CXX_STANDARD 20)
+      endif()
       # the CPU lane kernels' build: a hash of their sources (maya-hy4 remembers per PC whether its 4-bit expert
       # copies pay, by this too - changed kernels are measured again); a change to one of them configures again
       file(GLOB _hy4_lane_src src/hy4/hy4_lane.cpp src/hy4/hy4_lane.hpp src/ds4/ds4_iq_cpu.* src/ds4/ds4_iq512_kern.inc

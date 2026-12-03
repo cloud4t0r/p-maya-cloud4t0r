@@ -936,7 +936,13 @@ LING_TOKENIZER_TOOLS = ("tools/strata_tokenizer.py", "tools/ling/chat_template.j
 LING_MANIFEST = ROOT / "tools" / "ling" / "download.json"
 LING_QUANTS = {k: Q.full_name("ling", k) for f, k, _, _ in Q.QUANTS if f == "ling"}   # "maya-s": "Ling-3.2-air-Maya-S" ...
 LING_LOCAL = LINGF.DEFAULT_QUANT                   # a GGUF of the user's own (--model-dir): no table entry
-FAMILIES =("glm", "deepseek", "minimax", "qwen", "hy4", "ik2")
+ERGO = Q.MODEL["ergo"]
+ERGO_SHOWN = Q.SHOWN["ergo"]
+ERGO_MODEL_NAME = "ergo"
+ERGO_DIR = "maya-ergo"
+ERGO_MANIFEST = ROOT / "tools" / "ergo" / "download.json"
+ERGO_CONTEXTS = [2048, 4096, 8192, 16384, 32768]
+FAMILIES =("glm", "deepseek", "minimax", "qwen", "hy4", "ik2", "ergo")
 SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
 
 
@@ -947,6 +953,10 @@ def exe_for_target(target: str) -> Path:
         return BUILD / ("maya-glm-helper.exe" if WIN else "maya-glm-helper")
     if target == "maya-ling":
         return BUILD / ("maya-ling.exe" if WIN else "maya-ling")
+    if target == "maya-ergo":
+        return BUILD / ("maya-ergo.exe" if WIN else "maya-ergo")
+    if target == "maya-ergo-cpu":
+        return BUILD / ("maya-ergo-cpu.exe" if WIN else "maya-ergo-cpu")
     return {"maya": EXE, "maya-ds4": DS4_EXE, "maya-mm3": MM3_EXE, "maya-hy4": HY4_EXE, "maya-ik2": IK2_EXE}[target]
 GLM_ARCHS = ("glm5-next", "glm5next")             # llama.cpp's spelling and unsloth's
 
@@ -2400,6 +2410,9 @@ def choose_family(a, prev: dict) -> str:
     """"glm" or "deepseek": what the options say (--model, --gguf-dir, --draft), else asked - the model set up before
     is the default."""
     if a.model:
+        hit = Q.resolve(a.model)
+        if hit is not None and hit[0] == "ergo":
+            return "ergo"
         return "deepseek" if a.model == DS4 else "minimax" if a.model == MM3 else "qwen" if a.model == QWEN else \
             "hy4" if a.model == HY4 else "ik2" if a.model == IK2 else "ling" if a.model == LING else "glm"
     if getattr(a, "qwen_quant", None):                 # (--qwen-quant alone: Qwen's files named)
@@ -2449,7 +2462,8 @@ def choose_family(a, prev: dict) -> str:
              f"experts in about {qwen_entry()['memory_gb']:.0f} GB of VRAM and RAM together{here}, with less the others "
              "read from the SSD; tool calls, its three reasoning efforts, MTP drafting, up to a 256K context; text only. "
              f"Or the base model itself in unsloth's UD-IQ2_XS GGUF ({qwen_entry(QWEN_UD)['download_gb']:.0f} GB).")]
-    keys = ("glm", "glm53") + FAMILIES[1:]             # (the rows: GLM-5.3 (744B) is its own row of the "glm" family)
+    keys = tuple(k for k in ("glm", "glm53") + FAMILIES[1:] if k not in ("ergo", "ik2"))
+    # (the rows: GLM-5.3 (744B) is its own row of the "glm" family; Ergo and Inkling are added after Hy4)
     # Hy4-Flash, the last row: Maya's own sizes that are uploaded (hy4_published), then Tencent's own Q4_K_M;
     # --model / --hy4-quant name it either way (AMD under Windows: experimental - check_pc says so)
     hy4s = [k for k in HY4_QUANTS if hy4_published(k)]
@@ -2470,6 +2484,13 @@ def choose_family(a, prev: dict) -> str:
                       "and newer, Linux." if q4 else "")))
     else:
         keys = tuple(k for k in keys if k != "hy4")
+    # Amazon Ergo (1.1T, 55B active): its GGUF on the native maya-ergo engine, experts read on demand
+    rows.append((ERGO_SHOWN, None,
+                 "Amazon's Ergo (1.1T total, 55B active) on maya-ergo: a GGUF in the model folder "
+                 "(Humanjava's IQ2_XXS onecard, ~285 GB), experts read on demand from the SSD; text only, "
+                 "up to a 1M context.  CPU or one AMD GPU (HIP); the whole model needs ~320 GB of RAM to avoid "
+                 "SSD streaming."))
+    keys += ("ergo",)
     # Ling-3.2-air: its row once a size's files can be downloaded (ling_published), or where it was set up before
     if default == "ling" or any(map(ling_published, LING_QUANTS)):
         rows.append((LING_SHOWN, None, ling_about()))
@@ -3541,7 +3562,7 @@ def compile_engine_metal(llama: Path, src: str, soft=False) -> dict | None:
     return meta
 
 
-ENGINE_TARGETS = ("maya", "maya-ds4", "maya-mm3", "maya-hy4", "maya-ik2", "maya-ling")
+ENGINE_TARGETS = ("maya", "maya-ds4", "maya-mm3", "maya-hy4", "maya-ik2", "maya-ling", "maya-ergo", "maya-ergo-cpu")
 
 
 def target_of_exe(exe) -> str | None:
@@ -5755,7 +5776,7 @@ def busy_gpus(cfg: dict) -> list:
 DISPLAY_MIB = 1536
 
 # Maya's engines as the GPU's process list names them (and the names they had before the rename)
-ENGINE_PROCESSES = ("maya", "maya-ds4", "maya-mm3", "maya-hy4", "maya-ik2", "maya-ling", "maya-glm-helper", "strata", "strata-ds4")
+ENGINE_PROCESSES = ("maya", "maya-ds4", "maya-mm3", "maya-hy4", "maya-ik2", "maya-ling", "maya-ergo", "maya-ergo-cpu", "maya-glm-helper", "strata", "strata-ds4")
 
 
 def maya_engines_on(cfg: dict) -> list:
@@ -7111,12 +7132,14 @@ def server_command(cfg_path: Path, a) -> tuple:
     metal = cfg.get("backend") == "metal"
     ik2 = config_family(cfg) == "ik2"                  # (maya-ik2 reads its GGUF itself: --model, no pack)
     ling = config_family(cfg) == "ling"                # (maya-ling too: --gguf, the file or its first shard)
-    flag = (("--gguf" if metal else "--glm-pack") if config_family(cfg) == "glm" else "--model" if ik2 else
-            "--gguf" if ling else "--pack")            # (maya-ds4 and maya-mm3: --pack)
+    ergo = config_family(cfg) == "ergo"                # (maya-ergo: --model, the first GGUF shard)
+    flag = (("--gguf" if metal else "--glm-pack") if config_family(cfg) == "glm" else
+            "--model" if ik2 or ergo else "--gguf" if ling else "--pack")   # (maya-ds4 and maya-mm3: --pack)
     pack = Path(args[args.index(flag) + 1]) if flag in args[:-1] else None       # (Metal: the first GGUF file)
     for p, what in ((Path(cfg.get("exe", "")), "the engine"),
-                    (pack, "the model's GGUF file" if metal or ik2 or ling else "the pack"),
-                    (Path(cfg.get("tokenizer", "")) / "vocab.json", "the tokenizer")):
+                    (pack, "the model's GGUF file" if metal or ik2 or ling or ergo else "the pack"),
+                    (Path(cfg.get("tokenizer", "")) / ("tokenizer.json" if ergo else "vocab.json"),
+                     "the tokenizer")):
         if p is None or not p.exists():
             fail(f"{cfg_path.name}: {what} is missing ({p})", f"run {ME} --setup to repair it")
     # a model file changed after its pack was built (pack_stale, #155): the pack's places in it are wrong
@@ -7133,7 +7156,7 @@ def server_command(cfg_path: Path, a) -> tuple:
         for s in shard_set(pack):
             if not s.exists():
                 fail(f"{cfg_path.name}: the model's file {s.name} is missing ({s.parent})", f"run {ME} --setup to repair it")
-    src = None if metal or ik2 else pack_source(pack)
+    src = None if metal or ik2 or ergo else pack_source(pack)
     if src is not None and src != EXL3_GGUF and all(s.exists() for s in shard_set(pack.parent / src)):
         why = pack_stale(pack, shard_set(pack.parent / src))
         if why is not None:
@@ -8088,6 +8111,8 @@ def _set_up(a, prev: dict) -> Path | None:
         return set_up_ik2(a, prev)
     if family == "ling":
         return set_up_ling(a, prev)
+    if family == "ergo":
+        return set_up_ergo(a, prev)
     inst = prev.get("installer") or {}
     prev_args = prev.get("args") or []
     prev_ctx = int(prev_args[prev_args.index("--max-context") + 1]) if "--max-context" in prev_args[:-1] else None
@@ -12926,6 +12951,155 @@ def write_config_ling(a, pc: dict, meta: dict, gguf: Path, tok: Path, ctx: int, 
     return cfg_path
 
 
+def ergo_find_shard(d: Path) -> Path | None:
+    """The first shard of an Ergo GGUF set (or its only .gguf)."""
+    shards = sorted(d.glob("*-00001-of-*.gguf"))
+    if shards:
+        return shards[0]
+    files = [p for p in sorted(d.glob("*.gguf")) if "mmproj" not in p.name.lower()]
+    return files[0] if len(files) == 1 else None
+
+
+def ergo_manifest() -> dict:
+    """The pinned IQ2_XXS onecard set and tokenizer (tools/ergo/download.json)."""
+    return read_json(ERGO_MANIFEST)
+
+
+def ergo_model_step(a, d: Path) -> Path | None:
+    """Step 5: the Ergo GGUF shards in d; downloaded from the pinned table when missing, checked by sha256."""
+    step(5, f"the model ({ERGO_SHOWN})")
+    raw = ergo_manifest()
+    m = dict(raw)
+    m["files"] = {k: v[0] for k, v in (raw.get("files") or {}).items()}
+    m["sha256"] = {k: v[1] for k, v in (raw.get("files") or {}).items()}
+    files = [d / n for n in m["files"]]
+    if not files:
+        fail(f"{ERGO_MANIFEST} lists no Ergo files", "fix the download table, or pass --model-dir <folder>")
+    missing = [f for f in files if file_incomplete(m, f)]
+    if missing and not offer_download(a, ERGO_SHOWN, d, files, m):
+        return None
+    for f in files:
+        if not sha256_checked(f, m["sha256"][f.name]):
+            fail(f"{f.name}: the sha256 does not match the published one - still being downloaded, or damaged",
+                 f"let the download finish, or delete the file and run {ME} --setup --download-model")
+    ok(f"{ERGO_SHOWN}: {files[0].name}, {sum(f.stat().st_size for f in files) / 1e9:.0f} GB in {d}")
+    if rotational(d):
+        warn(f"{d} is on a spinning hard disk: the experts are read from it at every token - an NVMe SSD is far faster")
+    return files[0]
+
+
+def ergo_tokenizer_step(a, d: Path) -> Path:
+    """The Ergo tokenizer/chat-template folder: <model>/maya-ergo/tokenizer, downloaded from
+    Amazon-FMR/Ergo (the pinned table) or copied from a tokenizer.json/chat_template.jinja beside the model."""
+    out = d / ERGO_DIR / "tokenizer"
+    if (out / "tokenizer.json").is_file() and (out / "chat_template.jinja").is_file():
+        ok(f"tokenizer: {out}")
+        return out
+    src_tok = d / "tokenizer.json"
+    src_tpl = d / "chat_template.jinja"
+    if not src_tok.is_file() and (d / "tokenizer" / "tokenizer.json").is_file():
+        src_tok = d / "tokenizer" / "tokenizer.json"
+    if not src_tpl.is_file() and (d / "tokenizer" / "chat_template.jinja").is_file():
+        src_tpl = d / "tokenizer" / "chat_template.jinja"
+    if not src_tok.is_file() or not src_tpl.is_file():
+        man = ergo_manifest().get("tokenizer") or {}
+        raw = man.get("files") or {}
+        files = [d / n for n in raw]
+        m = {"repo": man.get("repo", ""), "revision": man.get("revision", ""), "folder": man.get("folder", ""),
+             "about": "Amazon-FMR/Ergo's tokenizer and chat template",
+             "files": {k: v[0] for k, v in raw.items()},
+             "sha256": {k: v[1] for k, v in raw.items()},
+             "download_gb": sum(v[0] for v in raw.values()) / 1e9}
+        if files and offer_download(a, "Ergo's tokenizer", d, files, m):
+            for f in files:
+                if not sha256_checked(f, m["sha256"][f.name]):
+                    fail(f"{f.name}: the sha256 does not match the published one")
+            src_tok = d / "tokenizer.json"
+            src_tpl = d / "chat_template.jinja"
+    if not src_tok.is_file() or not src_tpl.is_file():
+        fail(f"Ergo's tokenizer is missing in {d}",
+             "put tokenizer.json (Amazon-FMR/Ergo) and the model's chat_template.jinja beside the GGUF, "
+             f"or in {out}, then run the setup again")
+    out.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src_tok, out / "tokenizer.json")
+    shutil.copyfile(src_tpl, out / "chat_template.jinja")
+    ok(f"tokenizer: {out}")
+    return out
+
+
+def write_config_ergo(a, pc: dict, meta: dict, gguf: Path, tok: Path, ctx: int, models_root: Path,
+                      d: Path, prev: dict) -> Path:
+    """An Ergo config and its start script (maya-ergo.json)."""
+    step(6, "the configuration and the start script")
+    cfg_path = ROOT / "maya-ergo.json"
+    before = {str(cfg_path): cfg_path.read_text(encoding="utf-8-sig")} if cfg_path.exists() else {}
+    old = read_json(cfg_path) if cfg_path.exists() else {}
+    target = "maya-ergo" if pc.get("backend") == "hip" else "maya-ergo-cpu"
+    exe = exe_for_target(target)
+    gpus = [int(g["index"]) for g in pc.get("gpus") or []]
+    threads = max(1, min(8, (os.cpu_count() or 8) // 2))
+    args = ["--model", str(gguf), "--max-context", str(ctx), "--threads", str(threads),
+            "--expert-cache-gb", "0", "--vram-cache-gb", "0"]
+    sampling, effort = Q.model_defaults({"installer": {"family": "ergo"}})
+    cfg = {"exe": str(exe), "backend": pc.get("backend", "hip"), "gpu": gpus, "args": args, "cwd": str(ROOT),
+           "tokenizer": str(tok), "chat_template": str(tok / "chat_template.jinja"),
+           "model_name": ERGO_MODEL_NAME, "port": getattr(a, "port", None) or 8080,
+           "sampling": sampling, "reasoning_effort": effort,
+           "lib_dirs": (meta or {}).get("lib_dirs") or old.get("lib_dirs") or [],
+           "log": str(cfg_path.with_suffix(".log"))}
+    kept = keep_server_settings(cfg, old, a)
+    env = dict(old.get("env") or {})
+    env.update(parse_env(getattr(a, "env", None) or []))
+    if env:
+        cfg["env"] = env
+    for k in ("host", "api_key"):
+        if getattr(a, k, None):
+            cfg[k] = getattr(a, k)
+    if kept:
+        ok("kept from the config before: " + ", ".join(kept))
+    cfg["installer"] = {"family": "ergo", "quant": "iq2_xxs", "models_dir": str(models_root),
+                        "model_dir": str(d), "written": time.strftime("%Y-%m-%d %H:%M")}
+    cfg_path.write_text(json.dumps(N.env_out(cfg), indent=1), encoding="utf-8")
+    if before:
+        keep_config_backups(before)
+    ok(f"config: {cfg_path}")
+    ok(f"start script: {write_run_script(cfg_path, cfg['port'])}")
+    return cfg_path
+
+
+def set_up_ergo(a, prev: dict) -> Path | None:
+    """Amazon Ergo's setup: the GGUF shards (downloaded from the pinned table when missing), the
+    tokenizer/chat template, the context, the native maya-ergo engine, the config."""
+    if config_family(prev) != "ergo":
+        prev = {}
+    inst = prev.get("installer") or {}
+    prev_args = prev.get("args") or []
+    prev_ctx = int(prev_args[prev_args.index("--max-context") + 1]) if "--max-context" in prev_args[:-1] else None
+    a.gpus_before = prev.get("gpu")
+    pc = check_pc(a)
+    step(2, "your choices")
+    models_root = (Path(a.models_dir).expanduser().resolve() if getattr(a, "models_dir", None) else
+                   Path(inst["models_dir"]) if inst.get("models_dir") else ROOT.parent / "Maya-data" / "models")
+    d = (Path(a.model_dir).expanduser().resolve() if getattr(a, "model_dir", None) else
+         Path(inst["model_dir"]) if inst.get("model_dir") else models_root / "Ergo-IQ2_XXS")
+    ctx = choose_context(a, prev_ctx, ERGO_CONTEXTS, 8192)
+    gguf = ergo_model_step(a, d)
+    if gguf is None:
+        return None
+    tok = ergo_tokenizer_step(a, d)
+    if tok is None:
+        return None
+    llama = tools_step(a)
+    target = "maya-ergo" if pc.get("backend") == "hip" else "maya-ergo-cpu"
+    meta = build_step(a, pc, llama, target)
+    if not exe_for_target(target).exists():
+        fail(f"the engine was not built ({exe_for_target(target)})",
+             "the compiler's reason is above (maya-ergo needs the AMD HIP build; maya-ergo-cpu is the CPU fallback)")
+    warn("maya-ergo reads the experts on demand: the first prompt is slow, the page cache then keeps what it can "
+         "(the whole model needs ~320 GB of RAM to avoid SSD streaming)")
+    return write_config_ergo(a, pc, meta, gguf, tok, ctx, models_root, d, prev)
+
+
 def reset_ling_calibration(cfg: dict) -> bool:
     """Remove saved Ling calibration file so the next start re-measures split mode & drafting."""
     inst = cfg.get("installer") or {}
@@ -13127,6 +13301,9 @@ def model_option(a) -> str | None:
         a.model = IK2
         if key is not None:
             a.ik2_quant = key
+        return None
+    if family == "ergo":
+        a.model = ERGO
         return None
     if family == "ling":
         if key is not None and not ling_listed(key):   # (a size in the table without files: not made yet)

@@ -16,15 +16,16 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-FAMILIES = ("glm", "deepseek", "minimax", "qwen", "hy4", "ik2", "ling")
+FAMILIES = ("glm", "deepseek", "minimax", "qwen", "hy4", "ik2", "ling", "ergo")
 # ("qwen": CYBER-FROST-3.8-PS, the Qwen3.8-Flash-Next fine-tune - qwen4exp, on the `maya` engine's own Qwen path)
 # ("ik2": thinkingmachines' Inkling 2 on maya-ik2 - Inkling-2-Mini, and the 594B Inkling-2-Small on the same engine:
 #  its files are one more file set of the family, IK2_SMALL_QUANT; its name IK2_SMALL / IK2_SMALL_SHOWN)
 MODEL = {"glm": "GLM-5.3-Flash", "deepseek": "DeepSeek-V4.1-Flash-1017", "minimax": "MiniMax-M3.1-Flash",
-         "qwen": "CYBER-FROST-3.8-PS", "hy4": "Hy4-Flash", "ik2": "Inkling-2-Mini", "ling": "Ling-3.2-air"}   # ("hy4": Tencent's Hy4-flash, on maya-hy4)
+         "qwen": "CYBER-FROST-3.8-PS", "hy4": "Hy4-Flash", "ik2": "Inkling-2-Mini", "ling": "Ling-3.2-air",
+         "ergo": "Ergo"}   # ("hy4": Tencent's Hy4-flash, on maya-hy4)
 SHOWN = {"glm": "GLM-5.3-Flash", "deepseek": "DeepSeek V4.1", "minimax": "MiniMax M3.1",
          "qwen": "Qwen-3.8-Flash-Next (CYBER-FROST)", "hy4": "Hy4-Flash",
-         "ik2": "Inkling 2 Mini", "ling": "Ling-3.2-air"}   # the model's name on screen (the chat header: serve/web/lib.js's
+         "ik2": "Inkling 2 Mini", "ling": "Ling-3.2-air", "ergo": "Ergo"}   # the model's name on screen (the chat header: serve/web/lib.js's
                                                          # modelName(id, true), "Qwen-3.8-Flash-Next"); its ids stay
 SEP = " · "
 
@@ -68,6 +69,8 @@ MODEL_DEFAULTS = {
     # request turns it off ("detailed thinking on" / "off" in the system turn) - "high" by name, the page offers
     # Off and High (serve/frontend.py thinking_levels)
     "ling": ({"temperature": 1.0, "top_p": 0.95, "top_k": 20}, "high"),
+    # Amazon Ergo: its card's recommended sampling - temperature 1.0, top_p 0.99; thinking on
+    "ergo": ({"temperature": 1.0, "top_p": 0.99}, "high"),
 }
 GLM53 = "glm53"
 
@@ -224,6 +227,8 @@ QUANTS = (
     ("hy4", "maya-l", "Maya-L", "hy4-flash-maya-l"),
     # Ling-3.2-air (maya-ling): a size is offered once tools/ling/download.json lists its files (tools/ling_fit.py's
     # listed / published) - until then its row is here and nowhere on screen
+    # Amazon Ergo: its one setup size (the pinned IQ2_XXS onecard GGUF)
+    ("ergo", "iq2_xxs", "IQ2_XXS", "ergo-iq2_xxs"),
     ("ling", "maya-s", "Maya-S", "ling-3.2-air-maya-s"),
     ("ling", "maya-m", "Maya-M", "ling-3.2-air-maya-m"),
     ("ling", "maya-l", "Maya-L", "ling-3.2-air-maya-l"),
@@ -351,6 +356,8 @@ def resolve(name: str, glm_downloads=()) -> tuple | None:
         return "qwen", "ud-iq2_xs"
     if low in HY4_IDS:
         return "hy4", "q4_k_m"
+    if low in ("ergo", "amazon-ergo", "amazon-ergo-1.1t", "ergo-iq2_xxs"):
+        return "ergo", None
     if low == "hy4":                                   # (the model by its short name: its files then asked)
         return "hy4", None
     if low in IK2_IDS:                                 # (Inkling-2-Mini: the model, or one of its file sets)
@@ -377,6 +384,8 @@ def family_of(cfg: dict) -> str:
         return "hy4"
     if inst.get("family") == "ling" or exe.startswith("maya-ling"):
         return "ling"
+    if inst.get("family") == "ergo" or exe.startswith("maya-ergo"):
+        return "ergo"
     if inst.get("family") == "ik2" or exe.startswith("maya-ik2"):   # (Inkling-2-Mini and Inkling-2-Small)
         return "ik2"
     if inst.get("family") == "minimax" or exe.startswith("maya-mm3"):

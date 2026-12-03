@@ -389,14 +389,14 @@ class Picker(unittest.TestCase):
     def test_not_listed_until_published(self):
         got = self.rows()
         self.assertNotIn("Hy4-Flash", got["rows"])
-        self.assertEqual(got["rows"][-4:], ["Qwen-3.8-Flash-Next", "Ling-3.2-air", "Inkling 2 Small",
+        self.assertEqual(got["rows"][-5:], ["Qwen-3.8-Flash-Next", "Ergo", "Ling-3.2-air", "Inkling 2 Small",
                                             "Inkling 2 Mini"])   # (as before;
         #  Inkling-2-Mini's preview the last row)
         self.assertEqual(got["family"], "glm")
 
     def test_listed_once_published(self):
         got = self.rows(man=manifest())
-        self.assertEqual(got["rows"][-4:], ["Hy4-Flash", "Ling-3.2-air", "Inkling 2 Small", "Inkling 2 Mini"])
+        self.assertEqual(got["rows"][-5:], ["Hy4-Flash", "Ergo", "Ling-3.2-air", "Inkling 2 Small", "Inkling 2 Mini"])
         about = got["about"]["Hy4-Flash"]
         for part in ("Tencent's Hy4-flash", "Hy4-Flash-Maya-XS (108 GB)", "NVIDIA from V100 on", "Linux or Windows",
                      "pictures (its vision tower", "thinking High or Off", "tool calls", "Tencent's own Q4_K_M (AngelSlim",
@@ -414,7 +414,7 @@ class Picker(unittest.TestCase):
     def test_the_setup_before(self):
         prev = {"exe": "/b/maya-hy4", "args": ["--pack", "/p"], "installer": {"family": "hy4"}}
         got = self.rows(prev=prev)                                    # (set up from a folder before the upload)
-        self.assertEqual((got["rows"][-4], got["family"]), ("Hy4-Flash", "hy4"))
+        self.assertEqual((got["rows"][-5], got["family"]), ("Hy4-Flash", "hy4"))
 
     def test_named(self):
         self.assertEqual(maya.choose_family(args(model=maya.HY4), {}), "hy4")
@@ -909,7 +909,7 @@ class Fit(unittest.TestCase):
             self.assertTrue(any(s.startswith("context: 32768 tokens (recommended") for s in said))
             self.assertFalse([s for s in said if re.search(r"8.bit|16.bit|F16|q8|--kv", s)], said)
             # (the model reaches 1M: one plain line on what keeps this card below it)
-            self.assertEqual(len([s for s in said if "a context above 32K needs more VRAM than this card has free" in s]), 1)
+            self.assertEqual(len([s for s in said if "a context above 512K needs more VRAM than this card has free" in s]), 1)
             del said[:]
             f = maya.hy4_fit_step(args(), {"gpus": [card(8)]}, "maya-xs", prev_ctx=4096)   # (the setup before's)
             self.assertEqual(f["context"], 4096)
@@ -920,8 +920,8 @@ class Fit(unittest.TestCase):
             self.assertTrue(any("not been run end to end yet" in s for s in said))
             with self.assertRaisesRegex(Failed, "needs about 6.5 GB of free VRAM"):
                 maya.hy4_fit_step(args(), {"gpus": [card(6)]}, "maya-xs")
-            with self.assertRaisesRegex(Failed, "--context 32768"):
-                maya.hy4_fit_step(args(context=131072), {"gpus": [card(8)]}, "maya-xs")
+            with self.assertRaisesRegex(Failed, "--context 524288"):
+                maya.hy4_fit_step(args(context=1048576), {"gpus": [card(8)]}, "maya-xs")
             with with_manifest(manifest()), self.assertRaisesRegex(Failed, "not available yet"):
                 maya.hy4_fit_step(args(), {"gpus": [card(24)]}, "maya-s")
 
@@ -2222,12 +2222,12 @@ class Names(unittest.TestCase):
 
         def pick(title, intro, opts, default, yes, *x):
             rows.extend(opts)
-            return len(opts) - 4                       # (Hy4-flash's row: before Ling-3.2-air's and Inkling 2's two)
+            return len(opts) - 5                       # (Hy4-flash's row: before Ergo's, Ling-3.2-air's and Inkling 2's two)
         a = type("A", (), {"model": None, "gguf_dir": None, "draft": None, "model_dir": None, "yes": True})()
         with patch.object(maya, "choose", pick), patch.object(maya.S, "gpus", return_value=[]):
             self.assertEqual(maya.choose_family(a, {}), "hy4")
         self.assertEqual(len(rows), len(maya.FAMILIES) + 3)   # (GLM-5.3 (744B): a row of the "glm" family; Ling-3.2-air's row, there once a size can be downloaded; Inkling-2-Small's, of the "ik2" family)
-        label, note, about = rows[-4]
+        label, note, about = rows[-5]
         self.assertEqual(label, "Hy4-Flash")
         self.assertIn("Q4_K_M", about)
         self.assertIn("pictures", about)
