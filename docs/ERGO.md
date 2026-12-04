@@ -73,9 +73,9 @@ Engine options in the config's `args`:
 | Option | Meaning |
 |---|---|
 | `--max-context N` | context (the setup writes the chosen one, up to 1M) |
-| `--threads N` | CPU workers for the expert groups (default 8) |
+| `--threads N` | CPU workers: the attention, dense and shared-expert rows are split across them (the routed expert groups cap at 8); the setup asks for `cores - 2`, up to 96 |
 | `--expert-cache-gb N` | RAM expert cache, off by default |
-| `--vram-cache-gb N` | VRAM expert cache, total across the GPUs; the setup picks 80% of their VRAM when a card has 64 GB or more |
+| `--vram-cache-gb N` | VRAM expert cache, total across the GPUs; off by default, and the setup leaves it off unless the model fits in the cards (see below) |
 | `--kv-f32` | f32 KV cache instead of f16 (double the RAM; the parity baseline) |
 | `--no-batch` | prompt token by token (benchmarking only) |
 
@@ -97,10 +97,22 @@ Machine: 2×16 GB AMD (RX 6800 + RX 9070), 62 GB RAM, NVMe.
 The experts are read on demand from the mapped GGUF; the page cache does the
 caching. The GPU path works (`--vram-cache-gb 20`, both 16 GB cards, same token) but is
 slower on this machine because 20 GB of VRAM cannot compete with ~43 GB of page
-cache. On the 2×96 GB target it keeps 160 GB of experts instead.
+cache.
 
-On a machine with ~320 GB of RAM the whole model stays in memory and this
-overhead disappears.
+The same holds on a 2×96 GB machine: the 285 GB model does not fit in the cards,
+and the GPU path copies every routed expert over PCIe for each token (64 layers ×
+8 experts × 17 MB ≈ 8.9 GB, from pageable memory). Measured there: **0.3 tok/s**
+before the CPU pool below. The setup therefore leaves `--vram-cache-gb` at 0 when
+the model is larger than the cards and uses the CPU lane with the page cache. Put
+`--vram-cache-gb 153` back in `maya-ergo.json` to compare on your machine.
+
+The attention, dense and shared-expert matvecs used to run on one thread
+(~17 billion MACs a token); they are now split by rows across `--threads` workers,
+which is where a many-core machine pays off. The routed expert groups are still
+capped at the 8 experts of a layer.
+
+On a machine with ~320 GB of RAM the whole model stays in memory and the CPU lane
+reads it at RAM speed.
 
 ## Limits
 

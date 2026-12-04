@@ -15,6 +15,8 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <functional>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -129,6 +131,15 @@ struct Ergo {
     std::vector<int64_t> kv_cap, kv_off;   // per layer: tokens kept, base index in kv
     int64_t pos = 0;
     int threads = 8;
+    // A persistent pool for the dense, attention and shared-expert matvecs: their rows are split
+    // across it, so a many-core PC is used.  (The routed experts still run one thread each.)
+    std::vector<std::thread> pool_workers;
+    std::mutex pool_mu;
+    std::condition_variable pool_cv, pool_done;
+    const std::function<void(int)>* pool_job = nullptr;
+    int pool_total = 0, pool_next = 0, pool_active = 0, pool_n = 0;
+    uint64_t pool_gen = 0;
+    bool pool_stop = false;
     double vram_gb = 0.0;
     ergo::GpuExperts gpu;
     size_t cache_max = 0;   // RAM expert cache (0: off; the page cache wins on this PC)
@@ -292,34 +303,105 @@ struct Ergo {
         }
     }
 
-    static void matvec(const TensorRef& w, int64_t k, int64_t rows, const float* x, float* out) {
-        int elems = 1, bytes = 1;
-        if (!maya::block_geometry(w.type, elems, bytes)) throw std::runtime_error("type not supported");
-        const size_t rb = (size_t) ((k / elems) * bytes);
+    void pool_start(int n) {
+        pool_n = std::max(0, n - 1);                    // (the calling thread works too)
+        for (int i = 0; i < pool_n; ++i) pool_workers.emplace_back([this] { pool_loop(); });
+    }
+
+    void pool_loop() {
+        uint64_t seen = 0;
+        for (;;) {
+            std::unique_lock<std::mutex> lk(pool_mu);
+            pool_cv.wait(lk, [&] { return pool_stop || pool_gen != seen; });
+            if (pool_stop) return;
+            seen = pool_gen;
+            const std::function<void(int)>* job = pool_job;
+            lk.unlock();
+            for (int i; (i = pool_take()) >= 0;) (*job)(i);
+            lk.lock();
+            if (--pool_active == 0) pool_done.notify_one();
+        }
+    }
+
+    int pool_take() {
+        std::lock_guard<std::mutex> lk(pool_mu);
+        return pool_next < pool_total ? pool_next++ : -1;
+    }
+
+    void parallel_for(int total, const std::function<void(int)>& job) {
+        if (total <= 0) return;
+        if (pool_n <= 0 || total == 1) {
+            for (int i = 0; i < total; ++i) job(i);
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lk(pool_mu);
+            pool_job = &job;
+            pool_total = total;
+            pool_next = 0;
+            pool_active = pool_n;
+            ++pool_gen;
+        }
+        pool_cv.notify_all();
+        for (int i; (i = pool_take()) >= 0;) job(i);
+        std::unique_lock<std::mutex> lk(pool_mu);
+        pool_done.wait(lk, [&] { return pool_active == 0; });
+        pool_job = nullptr;
+    }
+
+    ~Ergo() {
+        {
+            std::lock_guard<std::mutex> lk(pool_mu);
+            pool_stop = true;
+        }
+        pool_cv.notify_all();
+        for (auto& t : pool_workers) t.join();
+    }
+
+    // One thread's rows [r0, r1) of a matvec; `act` is the quantized x for the
+    // packed types, left null for f32/f16.
+    void matvec_rows(const TensorRef& w, int64_t k, const float* x, float* out,
+                     int64_t r0, int64_t r1, size_t rb, const void* act) {
         if (w.type == 0) {
-            for (int64_t r = 0; r < rows; ++r) {
-                const float* row = reinterpret_cast<const float*>(w.data + r * rb);
+            for (int64_t r = r0; r < r1; ++r) {
+                const float* row = reinterpret_cast<const float*>(w.data + (size_t) r * rb);
                 float s = 0;
                 for (int64_t i = 0; i < k; ++i) s += row[i] * x[i];
                 out[r] = s;
             }
         } else if (w.type == 1) {
-            for (int64_t r = 0; r < rows; ++r) {
-                std::vector<float> row((size_t) k);
+            std::vector<float> row((size_t) k);
+            for (int64_t r = r0; r < r1; ++r) {
                 dequant_row(w, r, k, row.data());
                 float s = 0;
                 for (int64_t i = 0; i < k; ++i) s += row[(size_t) i] * x[i];
                 out[r] = s;
             }
         } else {
+            const void* ap[1] = {act};
+            float* op[1] = {out};
+            maya::ds4::gguf::iq_cpu_rows((int) w.type, w.data, rb, (int) k, ap, 1, op, (int) r0, (int) r1);
+        }
+    }
+
+    void matvec(const TensorRef& w, int64_t k, int64_t rows, const float* x, float* out) {
+        int elems = 1, bytes = 1;
+        if (!maya::block_geometry(w.type, elems, bytes)) throw std::runtime_error("type not supported");
+        const size_t rb = (size_t) ((k / elems) * bytes);
+        std::vector<uint8_t> act;
+        const void* ap = nullptr;
+        if (w.type != 0 && w.type != 1) {
             const int act_t = maya::ds4::gguf::iq_cpu_act_type((int) w.type);
             if (act_t < 0) throw std::runtime_error("no CPU rows for type " + std::string(maya::ggml_type_name(w.type)));
-            std::vector<uint8_t> act((size_t) k * 4 + 256);
+            act.resize((size_t) k * 4 + 256);
             maya::ds4::gguf::iq_cpu_quant(act_t, x, (int) k, act.data());
-            const void* ap[1] = {act.data()};
-            float* op[1] = {out};
-            maya::ds4::gguf::iq_cpu_rows((int) w.type, w.data, rb, (int) k, ap, 1, op, 0, (int) rows);
+            ap = act.data();
         }
+        const int nchunks = (int) std::min<int64_t>(rows, (int64_t) std::max(1, pool_n + 1));
+        parallel_for(nchunks, [&](int c) {
+            const int64_t r0 = rows * c / nchunks, r1 = rows * (c + 1) / nchunks;
+            matvec_rows(w, k, x, out, r0, r1, rb, ap);
+        });
     }
 
     void cached_expert(int il, int e, const uint8_t* up0, const uint8_t* dn0, size_t upb, size_t dnb,
@@ -531,12 +613,15 @@ struct Ergo {
     }
 
 
-    static void matvec_batch(const TensorRef& w, int64_t k, int64_t rows, const float* x, int nt, float* out) {
+    void matvec_batch(const TensorRef& w, int64_t k, int64_t rows, const float* x, int nt, float* out) {
         int elems = 1, bytes = 1;
         if (!maya::block_geometry(w.type, elems, bytes)) throw std::runtime_error("type not supported");
         const size_t rb = (size_t) ((k / elems) * bytes);
         if (w.type == 0 || w.type == 1) {
-            for (int t = 0; t < nt; ++t) matvec(w, k, rows, x + (size_t) t * k, out + (size_t) t * rows);
+            if (nt == 1) { matvec(w, k, rows, x, out); return; }
+            parallel_for(nt, [&](int t) {
+                matvec_rows(w, k, x + (size_t) t * k, out + (size_t) t * rows, 0, rows, rb, nullptr);
+            });
             return;
         }
         const int act_t = maya::ds4::gguf::iq_cpu_act_type((int) w.type);
@@ -550,7 +635,12 @@ struct Ergo {
             ap[(size_t) t] = acts[(size_t) t].data();
             op[(size_t) t] = out + (size_t) t * rows;
         }
-        maya::ds4::gguf::iq_cpu_rows((int) w.type, w.data, rb, (int) k, ap.data(), nt, op.data(), 0, (int) rows);
+        const int nchunks = (int) std::min<int64_t>(rows, (int64_t) std::max(1, pool_n + 1));
+        parallel_for(nchunks, [&](int c) {
+            const int64_t r0 = rows * c / nchunks, r1 = rows * (c + 1) / nchunks;
+            maya::ds4::gguf::iq_cpu_rows((int) w.type, w.data, rb, (int) k, ap.data(), nt, op.data(),
+                                         (int) r0, (int) r1);
+        });
     }
 
     void forward_batch(const std::vector<int>& ids, int pos0) {
@@ -940,6 +1030,7 @@ int main(int argc, char** argv) {
         m.cache_max = (size_t) (cache_gb * 1024.0 * 1024.0 * 1024.0);
         m.vram_gb = vram_gb;
         m.load(model);
+        m.pool_start(threads);
         if (eos >= 0) m.eos = eos;
 
         if (!serve) {

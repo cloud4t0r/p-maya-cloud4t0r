@@ -13047,11 +13047,17 @@ def write_config_ergo(a, pc: dict, meta: dict, gguf: Path, tok: Path, ctx: int, 
     target = "maya-ergo" if pc.get("backend") in ("cuda", "hip") else "maya-ergo-cpu"
     exe = exe_for_target(target)
     gpus = [int(g["index"]) for g in pc.get("gpus") or []]
-    threads = max(1, min(8, (os.cpu_count() or 8) // 2))
-    # a big card's free VRAM is the useful expert cache; small cards are left alone (the page cache wins there)
+    # (the dense/attention rows are split across this pool; the routed expert groups cap at 8)
+    threads = max(1, min(96, (os.cpu_count() or 8) - 2))
+    # Ergo's GPU path copies every routed expert over PCIe for each token, from pageable memory.
+    # Unless the model fits in the cards, the page cache + the CPU lane are faster: measured on
+    # the 62 GB machine, and the 285 GB model on 2x96 GB.  A user can put --vram-cache-gb <GB>
+    # back in maya-ergo.json to try the GPU cache.
     vram_gb = sum(float(g.get("vram_gb") or 0) for g in pc.get("gpus") or [])
     biggest = max((float(g.get("vram_gb") or 0) for g in pc.get("gpus") or []), default=0.0)
-    vram_cache = int(min(vram_gb * 0.8, 160.0)) if pc.get("backend") in ("cuda", "hip") and biggest >= 64 else 0
+    fits_cards = vram_gb >= ERGO_MODEL_GB * 1.2
+    vram_cache = (int(min(vram_gb * 0.8, 160.0)) if pc.get("backend") in ("cuda", "hip")
+                  and biggest >= 64 and fits_cards else 0)
     args = ["--model", str(gguf), "--max-context", str(ctx), "--threads", str(threads),
             "--expert-cache-gb", "0", "--vram-cache-gb", str(vram_cache)]
     sampling, effort = Q.model_defaults({"installer": {"family": "ergo"}})
@@ -13073,6 +13079,9 @@ def write_config_ergo(a, pc: dict, meta: dict, gguf: Path, tok: Path, ctx: int, 
         ok("kept from the config before: " + ", ".join(kept))
     cfg["installer"] = {"family": "ergo", "quant": "iq2_xxs", "models_dir": str(models_root),
                         "model_dir": str(d), "written": time.strftime("%Y-%m-%d %H:%M")}
+    if vram_cache == 0 and pc.get("backend") in ("cuda", "hip"):
+        warn("Ergo's experts are larger than the VRAM: the setup uses the CPU lane and the page cache (the GPU path "
+             "copies every routed expert over PCIe; put --vram-cache-gb <GB> in maya-ergo.json to try it)")
     cfg_path.write_text(json.dumps(N.env_out(cfg), indent=1), encoding="utf-8")
     if before:
         keep_config_backups(before)
