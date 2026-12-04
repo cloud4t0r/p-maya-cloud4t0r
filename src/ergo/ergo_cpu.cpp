@@ -43,6 +43,12 @@ using maya::TensorInfo;
 
 constexpr float kSqrt2 = 1.4142135623730951f;
 
+#if defined(MAYA_ERGO_GPU)
+constexpr const char* kEngineName = "maya-ergo";
+#else
+constexpr const char* kEngineName = "maya-ergo-cpu";
+#endif
+
 // f16 for the KV cache: it halves the bytes (1M tokens is 137 GB in f32, 69 GB
 // here), and only the 16 global layers keep the whole context (the 48 sliding
 // ones keep a window of n_swa tokens, in a ring).
@@ -193,7 +199,7 @@ struct Ergo {
         if (vram_gb > 0.0) {
             std::string gerr;
             if (!gpu.init(n_embd, n_ff_exp, vram_gb, gerr))
-                std::fprintf(stderr, "maya-ergo-cpu: GPU experts off (%s)\n", gerr.c_str());
+                std::fprintf(stderr, "%s: GPU experts off (%s)\n", kEngineName, gerr.c_str());
         }
         const auto* sw = g.get("ergo.attention.sliding_window_pattern");
         if (sw) {
@@ -912,6 +918,7 @@ int main(int argc, char** argv) {
             };
             if (a == "--serve") serve = true;
             else if (a == "--no-batch") batch = false;
+            else if (a == "--layer-split") { (void) next(); }   // (the server's multi-GPU shape: experts, not layers)
             else if (a == "--kv-f32") kv_f32 = true;
             else if (a == "--kv-f16") kv_f32 = false;
             else if (a == "--model") model = next();
@@ -1016,7 +1023,7 @@ int main(int argc, char** argv) {
             std::fflush(stdout);
         }
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "maya-ergo-cpu: %s\n", e.what());
+        std::fprintf(stderr, "%s: %s\n", kEngineName, e.what());
         return 1;
     }
     return 0;
