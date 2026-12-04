@@ -25,8 +25,9 @@ setup asks for 153 GB of cache (80% of the VRAM, capped at 160 GB).
 ./maya.sh --setup --model ergo --model-dir /path/to/Ergo-IQ2_XXS                 # engine on the CPU only
 ```
 
-The setup finds the first shard, exports/reuses the tokenizer, builds the engine
-and writes the config. The GGUF set is pinned in `tools/ergo/download.json`
+The setup finds the first shard, exports/reuses the tokenizer, installs the
+Python `tokenizers` package into `.venv` (the server loads Ergo's
+`tokenizer.json` with it), builds the engine and writes the config. The GGUF set is pinned in `tools/ergo/download.json`
 (repo, revision, each shard's size and sha256); when the folder does not have
 them, the setup offers the ~285 GB download (resumable), then the tokenizer and
 chat template from `Amazon-FMR/Ergo`. `--download-model` skips the question.

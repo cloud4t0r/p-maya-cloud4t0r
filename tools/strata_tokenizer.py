@@ -457,7 +457,12 @@ class HFTokenizer:
     """
 
     def __init__(self, path):
-        from tokenizers import Tokenizer as _HF
+        try:
+            from tokenizers import Tokenizer as _HF
+        except ModuleNotFoundError as e:   # (the setup installs it with the other Python packages)
+            raise ModuleNotFoundError(
+                "Ergo's tokenizer.json needs the 'tokenizers' package: run ./maya.sh --setup --model ergo "
+                "(it installs it), or: .venv/bin/python -m pip install tokenizers") from e
         self._t = _HF.from_file(str(path))
         self.tokens = []
         self.ids = {}

@@ -13141,12 +13141,12 @@ def set_up_ergo(a, prev: dict) -> Path | None:
     tok = ergo_tokenizer_step(a, d)
     if tok is None:
         return None
-    llama = tools_step(a)
+    llama = tools_step(a, PY_PACKAGES + ["tokenizers"])   # 3 (the server's tokenizer.json needs it)
     target = "maya-ergo" if pc.get("backend") in ("cuda", "hip") else "maya-ergo-cpu"
     meta = build_step(a, pc, llama, target)
     if not exe_for_target(target).exists():
         fail(f"the engine was not built ({exe_for_target(target)})",
-             "the compiler's reason is above (maya-ergo needs the AMD HIP build; maya-ergo-cpu is the CPU fallback)")
+             "the compiler's reason is above (maya-ergo needs a CUDA or HIP build; maya-ergo-cpu is the CPU fallback)")
     warn("maya-ergo reads the experts on demand: the first prompt is slow, the page cache then keeps what it can "
          "(the whole model needs ~320 GB of RAM to avoid SSD streaming)")
     return write_config_ergo(a, pc, meta, gguf, tok, ctx, models_root, d, prev)

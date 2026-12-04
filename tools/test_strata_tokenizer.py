@@ -7,6 +7,7 @@ process (a restart is the fix) instead of leaving a bare KeyError that reads lik
 import pathlib
 import sys
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
@@ -54,6 +55,15 @@ class CorruptionNote(unittest.TestCase):
             t.token_bytes(9)
         self.assertNotIn("corruption", str(cm.exception))
         self.assertIn("outside the vocabulary", str(cm.exception))
+
+
+class ErgoTokenizer(unittest.TestCase):
+    def test_the_missing_package_is_named(self):
+        # (the server would die on a bare ModuleNotFoundError: the fix has to be in the message)
+        with mock.patch.dict(sys.modules, {"tokenizers": None}):
+            with self.assertRaises(ModuleNotFoundError) as cm:
+                ST.HFTokenizer(ROOT / "nope.json")
+        self.assertIn("pip install tokenizers", str(cm.exception))
 
 
 if __name__ == "__main__":
