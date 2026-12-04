@@ -74,7 +74,7 @@ Engine options in the config's `args`:
 |---|---|
 | `--max-context N` | context (the setup writes the chosen one, up to 1M) |
 | `--threads N` | CPU workers: the attention, dense and shared-expert rows are split across them (the routed expert groups cap at 8); the setup asks for `cores - 2`, up to 96 |
-| `--expert-cache-gb N` | RAM expert cache, off by default |
+| `--expert-cache-gb N` | RAM expert cache; the setup sets it to hold the whole model when the RAM allows (269 GiB on a 512 GB PC) |
 | `--vram-cache-gb N` | VRAM expert cache, total across the GPUs; off by default, and the setup leaves it off unless the model fits in the cards (see below) |
 | `--kv-f32` | f32 KV cache instead of f16 (double the RAM; the parity baseline) |
 | `--no-batch` | prompt token by token (benchmarking only) |
@@ -108,17 +108,23 @@ the model is larger than the cards and uses the CPU lane with the page cache. Pu
 
 The attention, dense and shared-expert matvecs used to run on one thread
 (~17 billion MACs a token); they are now split by rows across `--threads` workers,
-which is where a many-core machine pays off. The routed expert groups are still
-capped at the 8 experts of a layer.
+which is where a many-core machine pays off. A one-token decode also splits each
+routed expert's rows across the pool; a prompt keeps one thread per routed expert
+(up to 8) because a 466-token prompt already has all 256 experts of a layer to
+spread over the workers.
 
 On a machine with ~320 GB of RAM the whole model stays in memory and the CPU lane
-reads it at RAM speed.
+reads it at RAM speed. When the setup sees that the RAM holds the model beside
+the context, it sets `--expert-cache-gb` to the model's size: the **first prompt
+reads all 285 GB once** (about 4 minutes at 1.2 GB/s) and the cache keeps them
+afterwards. Every later prompt and answer comes from RAM.
 
 ## Limits
 
 - Text only, one request at a time, no drafting, no tensor parallel.
-- The first answer after a cold start is slow; the page cache then keeps what it
-  can.
+- The first answer after a cold start is slow: it reads the whole model once. The
+  explicit RAM cache (see above) keeps it from then on; a restart reads it again
+  unless the page cache still holds the shards.
 - The KV cache and attention run on the CPU: the GPUs hold experts only. Reading
   a 1M-token prompt is therefore O(n²) on the CPU and very slow; generating at a
   long position is O(n) per token, which is the usable case.

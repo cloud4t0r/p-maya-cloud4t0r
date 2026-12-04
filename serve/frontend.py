@@ -98,6 +98,9 @@ class ChatTemplate:
         # (none .. max, its effort_map) or a number; tool call arguments must be objects
         self.inkling = "<|content_invoke_tool_json|>" in self.source and "effort_map" in self.source
         self.ling = "<|role_end|>" in self.source and "detailed thinking on" in self.source
+        # Amazon Ergo (its own template, from Amazon-FMR/Ergo): tools come in OpenAI's nested
+        # form (tool.function), and a call is <ctrl3>{"name":...,"arguments":...}<ctrl4>.
+        self.ergo = "<ctrl0>" in self.source and "CodeExecutor" in self.source
         if self.ling:   # (Ling's sets enable_thinking = true only as its default when none is given: not CYBER-FROST's)
             self.forced_thinking = False
 
@@ -733,7 +736,8 @@ def check_messages(req: dict, key: str = "messages", nonempty: bool = False) -> 
 
 
 def openai_to_messages(req: dict, deepseek: bool = False,
-                       glm_dsa: bool = False, inkling: bool = False) -> tuple[list[dict], list[dict] | None, dict]:
+                       glm_dsa: bool = False, inkling: bool = False,
+                       ergo: bool = False) -> tuple[list[dict], list[dict] | None, dict]:
     """OpenAI Chat Completions -> (template messages, template tools, template kwargs).  glm_dsa (GLM-5.3's template,
     ChatTemplate.glm_dsa): the tool call ids and clear_thinking go to the template too.  inkling (ChatTemplate.inkling):
     the tool call ids and a tool message's name do (its template names a tool result by them)."""
@@ -817,8 +821,14 @@ def openai_to_messages(req: dict, deepseek: bool = False,
         if role == "assistant" and not out["content"] and not out.get("tool_calls") and not out.get("reasoning_content"):
             continue   # an empty turn is not rendered: a history of them teaches the model to answer with nothing
         messages.append(out)
-    tools = stable_tool_order([t.get("function", t) if isinstance(t, dict) and t.get("type") == "function" else t
-                               for t in req.get("tools") or []] or None)
+    if ergo:   # (Ergo's template reads tool.function, as Hugging Face's own render does)
+        flat = [t.get("function", t) if isinstance(t, dict) and t.get("type") == "function" else t
+                for t in req.get("tools") or []]
+        flat = stable_tool_order(flat) if flat else None
+        tools = [{"type": "function", "function": f} for f in flat] if flat else None
+    else:
+        tools = stable_tool_order([t.get("function", t) if isinstance(t, dict) and t.get("type") == "function" else t
+                                   for t in req.get("tools") or []] or None)
     tc = req.get("tool_choice")
     if tc == "none":   # the tools stay declared to the client, but none is offered to the model
         tools = None
@@ -843,7 +853,8 @@ def openai_to_messages(req: dict, deepseek: bool = False,
 
 
 def anthropic_to_messages(req: dict, deepseek: bool = False,
-                          glm_dsa: bool = False, inkling: bool = False) -> tuple[list[dict], list[dict] | None, dict]:
+                          glm_dsa: bool = False, inkling: bool = False,
+                          ergo: bool = False) -> tuple[list[dict], list[dict] | None, dict]:
     """Anthropic Messages -> (template messages, template tools, template kwargs).  glm_dsa, inkling: as
     openai_to_messages."""
     check_messages(req)
@@ -894,6 +905,8 @@ def anthropic_to_messages(req: dict, deepseek: bool = False,
     tools = [{"name": t["name"], "description": t.get("description", ""),
               "parameters": t.get("input_schema", {})} for t in req.get("tools") or []] or None
     tools = stable_tool_order(tools)   # DeepSeek renders tools at the prompt's head too
+    if ergo and tools:   # (Ergo's template reads tool.function)
+        tools = [{"type": "function", "function": t} for t in tools]
     if isinstance(req.get("tool_choice"), dict) and req["tool_choice"].get("type") == "none":
         tools = None
     kwargs = {}
@@ -1701,6 +1714,63 @@ class InklingRewriter:
                 "".join(ARG_KEY + k + ARG_KEY_END + ARG_VAL + val(v) + ARG_VAL_END for k, v in args.items()) + CALL_END)
 
 
+class ErgoRewriter:
+    """Amazon Ergo's calls: `<ctrl3>{"name": N, "arguments": {...}}<ctrl4>` -> GLM's
+    `<tool_call>N<arg_key>K</arg_key><arg_value>V</arg_value>...</tool_call>`, which
+    OutputParser streams and parses.  A tag split across deltas is held until whole."""
+
+    START, END = "<ctrl3>", "<ctrl4>"
+
+    def __init__(self):
+        self.buf = ""
+        self.in_call = False
+
+    def feed(self, text: str) -> str:
+        self.buf += text
+        out = []
+        while True:
+            if not self.in_call:
+                i = self.buf.find(self.START)
+                if i < 0:
+                    keep = max((n for n in range(1, len(self.START)) if self.buf.endswith(self.START[:n])), default=0)
+                    out.append(self.buf[:len(self.buf) - keep])
+                    self.buf = self.buf[len(self.buf) - keep:]
+                    break
+                out.append(self.buf[:i])
+                self.buf = self.buf[i + len(self.START):]
+                self.in_call = True
+            else:
+                j = self.buf.find(self.END)
+                if j < 0:
+                    break
+                body, self.buf = self.buf[:j], self.buf[j + len(self.END):]
+                self.in_call = False
+                out.append(self._call(body))
+        return "".join(out)
+
+    def _call(self, body: str) -> str:
+        try:
+            obj = json.loads(body)
+        except ValueError:
+            return "<tool_call>" + body + "</tool_call>"      # (parse_tool_call reports it)
+        name = obj.get("name") or ""
+        args = obj.get("arguments") or {}
+        if not isinstance(args, dict):
+            args = {"arguments": args}
+        parts = ["<tool_call>", name]
+        for k, v in args.items():
+            text = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+            parts += ["<arg_key>", str(k), "</arg_key><arg_value>", text, "</arg_value>"]
+        parts.append("</tool_call>")
+        return "".join(parts)
+
+    def finish(self) -> str:
+        return self.feed("")
+
+    def release(self) -> str:
+        return ""
+
+
 class OutputParser:
     """Incremental parser of the model's text. Feed deltas; get events. A tag split across deltas is held back
     until it is complete, so clients never see `<tool_` or `</thi`."""
@@ -1708,7 +1778,7 @@ class OutputParser:
     def __init__(self, thinking: bool = True, tools: list[dict] | None = None, stream_tools: bool = False,
                  dsml: bool = False, strict_tools: bool = False, single_tool: bool = False, minimax: bool = False,
                  token_only_end: bool = False, unions: bool = False, inkling: bool = False,
-                 inkling_note: bool = False, quoted_think_end: bool = False):
+                 inkling_note: bool = False, quoted_think_end: bool = False, ergo: bool = False):
         self.state = "reasoning" if thinking else "content"
         # token_only_end: the vocabulary has the end of thinking as a token (DeepSeek's), so only that token closes the
         # reasoning - the text "</think>" in it does not (a model that quotes the tag while it talks about it, as in
@@ -1722,11 +1792,12 @@ class OutputParser:
         # DeepSeek-V4.1's tool calls, read as GLM's (DsmlRewriter); MiniMax-M3.1's the same way (MinimaxRewriter):
         # both send JSON values, so the parser takes them without the tools' schemas
         self.dsml = DsmlRewriter() if dsml else MinimaxRewriter(tools) if minimax else \
-            InklingRewriter(thinking, note=inkling_note) if inkling else None   # (Inkling 2: its typed segments)
+            InklingRewriter(thinking, note=inkling_note) if inkling else ErgoRewriter() if ergo else None
         self.buf = ""
         self._call_resume = 0        # where the CALL_END search in call state resumes (see _feed)
         self.lead = False
-        self.schemas = {} if dsml or minimax or inkling else {t.get("name"): t for t in tools or []}
+        self.schemas = {} if dsml or minimax or inkling else {
+            (t.get("function") or t).get("name"): (t.get("function") or t) for t in tools or []}
         # stream_tools: a tool call is also reported while it is being written - "tool_start" (its name and id) as
         # soon as the name is known, then "tool_args" pieces of its JSON arguments (string parameters character by
         # character; other types whole, once complete) - before the final "tool_call".  Without it, a client sees

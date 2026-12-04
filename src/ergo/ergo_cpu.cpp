@@ -789,7 +789,12 @@ struct Ergo {
                 struct Group {
                     int e = 0;
                     std::vector<std::pair<int, float>> ents;
-                    std::vector<float> d;
+                    std::vector<float> d, ubuf;
+                    const uint8_t* up_data = nullptr;
+                    const uint8_t* dn_data = nullptr;
+                    std::vector<std::vector<uint8_t>> acts, dacts;
+                    std::vector<const void*> ap, dap;
+                    std::vector<float*> op, dop;
                 };
                 std::vector<Group> groups;
                 {
@@ -799,6 +804,70 @@ struct Ergo {
                             by_e[sel[(size_t) t * n_used + j]].emplace_back(t, wsel[(size_t) t * n_used + j]);
                     for (auto& kvp : by_e) groups.push_back({kvp.first, std::move(kvp.second), {}});
                 }
+                if (T == 1 && !gpu.on() && !groups.empty()) {
+                    // One token: the 8 routed experts' rows are split across the pool (each expert is
+                    // a GEMV of 8192x4096 / 4096x8192, and the CPU lane is otherwise 8 threads).
+                    const int act_t = maya::ds4::gguf::iq_cpu_act_type((int) up.type);
+                    for (auto& g : groups) {
+                        g.d.assign((size_t) E, 0.f);
+                        g.ubuf.assign((size_t) n_ff_exp, 0.f);
+                        const uint8_t* up0 = up.data + (size_t) g.e * n_ff_exp * up_rb;
+                        const uint8_t* dn0 = down.data + (size_t) g.e * E * dn_rb;
+                        cached_expert(il, g.e, up0, dn0, (size_t) n_ff_exp * up_rb, (size_t) E * dn_rb,
+                                      g.up_data, g.dn_data);
+                        prefetch_range(g.up_data, (size_t) n_ff_exp * up_rb);
+                        prefetch_range(g.dn_data, (size_t) E * dn_rb);
+                        g.acts.resize(1);
+                        g.ap.resize(1);
+                        g.op.resize(1);
+                        g.acts[0].resize((size_t) E * 4 + 256);
+                        maya::ds4::gguf::iq_cpu_quant(act_t, xnb.data() + (size_t) g.ents[0].first * E, E,
+                                                     g.acts[0].data());
+                        g.ap[0] = g.acts[0].data();
+                        g.op[0] = g.ubuf.data();
+                    }
+                    struct Task { Group* g; int r0, r1; };
+                    std::vector<Task> tasks;
+                    const int thr = std::max(1, (int) groups.size());
+                    const int uck = std::max(1, std::min<int>(std::max(1, n_ff_exp / 128), (pool_n + 1) / thr));
+                    for (Group& g : groups)
+                        for (int c = 0; c < uck; ++c)
+                            tasks.push_back({&g, n_ff_exp * c / uck, n_ff_exp * (c + 1) / uck});
+                    parallel_for((int) tasks.size(), [&](int i) {
+                        const Task& t = tasks[(size_t) i];
+                        maya::ds4::gguf::iq_cpu_rows((int) up.type, t.g->up_data, up_rb, E, t.g->ap.data(), 1,
+                                                     t.g->op.data(), t.r0, t.r1);
+                    });
+                    parallel_for((int) groups.size(), [&](int i) {
+                        Group& g = groups[(size_t) i];
+                        for (int j = 0; j < n_ff_exp; ++j) {
+                            float& v = g.ubuf[(size_t) j];
+                            v = std::max(0.f, v) * std::max(0.f, v);
+                        }
+                        const int dact = maya::ds4::gguf::iq_cpu_act_type((int) down.type);
+                        g.dacts.resize(1);
+                        g.dap.resize(1);
+                        g.dop.resize(1);
+                        g.dacts[0].resize((size_t) n_ff_exp * 4 + 256);
+                        maya::ds4::gguf::iq_cpu_quant(dact, g.ubuf.data(), n_ff_exp, g.dacts[0].data());
+                        g.dap[0] = g.dacts[0].data();
+                        g.dop[0] = g.d.data();
+                    });
+                    tasks.clear();
+                    const int dck = std::max(1, std::min<int>(std::max(1, E / 128), (pool_n + 1) / thr));
+                    for (Group& g : groups)
+                        for (int c = 0; c < dck; ++c)
+                            tasks.push_back({&g, E * c / dck, E * (c + 1) / dck});
+                    parallel_for((int) tasks.size(), [&](int i) {
+                        const Task& t = tasks[(size_t) i];
+                        maya::ds4::gguf::iq_cpu_rows((int) down.type, t.g->dn_data, dn_rb, n_ff_exp,
+                                                     t.g->dap.data(), 1, t.g->dop.data(), t.r0, t.r1);
+                    });
+                    parallel_for((int) groups.size(), [&](int i) {
+                        Group& g = groups[(size_t) i];
+                        rmsnorm(reinterpret_cast<const float*>(pn.data) + (size_t) g.e * E, g.d.data(), E, eps);
+                    });
+                } else {
                 std::atomic<size_t> next{0};
                 auto worker = [&] {
                     std::vector<float> ubuf;
@@ -877,6 +946,7 @@ struct Ergo {
                 std::vector<std::thread> pool;
                 for (int i = 0; i < n_threads; ++i) pool.emplace_back(worker);
                 for (auto& th : pool) th.join();
+                }
                 for (const auto& g : groups)
                     for (int k = 0; k < (int) g.ents.size(); ++k) {
                         const int t = g.ents[(size_t) k].first;

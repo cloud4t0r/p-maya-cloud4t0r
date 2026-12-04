@@ -13058,8 +13058,13 @@ def write_config_ergo(a, pc: dict, meta: dict, gguf: Path, tok: Path, ctx: int, 
     fits_cards = vram_gb >= ERGO_MODEL_GB * 1.2
     vram_cache = (int(min(vram_gb * 0.8, 160.0)) if pc.get("backend") in ("cuda", "hip")
                   and biggest >= 64 and fits_cards else 0)
+    # When the whole model fits in RAM beside the context, keep it in an explicit RAM cache:
+    # the page cache does not always keep 285 GB on a busy server, and every miss is a disk read.
+    ram = mem_gb()[0] or 0.0
+    expert_cache = (int(ERGO_MODEL_GB / 1.073741824) + 4
+                    if ram >= ERGO_MODEL_GB + ergo_kv_gb(ctx) + 32 else 0)
     args = ["--model", str(gguf), "--max-context", str(ctx), "--threads", str(threads),
-            "--expert-cache-gb", "0", "--vram-cache-gb", str(vram_cache)]
+            "--expert-cache-gb", str(expert_cache), "--vram-cache-gb", str(vram_cache)]
     sampling, effort = Q.model_defaults({"installer": {"family": "ergo"}})
     cfg = {"exe": str(exe), "backend": pc.get("backend", "hip"), "gpu": gpus, "args": args, "cwd": str(ROOT),
            "tokenizer": str(tok), "chat_template": str(tok / "chat_template.jinja"),
@@ -13082,6 +13087,9 @@ def write_config_ergo(a, pc: dict, meta: dict, gguf: Path, tok: Path, ctx: int, 
     if vram_cache == 0 and pc.get("backend") in ("cuda", "hip"):
         warn("Ergo's experts are larger than the VRAM: the setup uses the CPU lane and the page cache (the GPU path "
              "copies every routed expert over PCIe; put --vram-cache-gb <GB> in maya-ergo.json to try it)")
+    if expert_cache:
+        warn(f"the whole model is kept in RAM ({expert_cache} GiB): the first prompt reads it once, then the experts "
+             "come from memory (--expert-cache-gb 0 goes back to the page cache)")
     cfg_path.write_text(json.dumps(N.env_out(cfg), indent=1), encoding="utf-8")
     if before:
         keep_config_backups(before)
