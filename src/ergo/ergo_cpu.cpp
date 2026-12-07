@@ -30,12 +30,16 @@
 #include <sstream>
 #include <thread>
 #include <unordered_map>
-#include <unordered_set>
 #include <stdexcept>
 #include <string>
 #include <vector>
 #if defined(__linux__)
+#include <fcntl.h>
 #include <sys/mman.h>
+#include <unistd.h>
+#endif
+#if defined(__x86_64__) || defined(__i386__)
+#include <immintrin.h>
 #endif
 
 namespace {
@@ -104,12 +108,78 @@ inline float h2f(uint16_t h) {
     return out;
 }
 
+// Q1_0 (ggml type 41): 128 values a block, an f16 scale d then 16 bytes of sign bits - bit j of a byte: 1 -> +d,
+// 0 -> -d (ggml's dequantize_row_q1_0: bit_offset = j % 8, little end first).  A row's dot is d * sum(+-x), so the
+// signs are one xor with a mask of x's sign bits and the block's scale multiplies the sum once.
+#if defined(__x86_64__) || defined(__i386__)
+#define MAYA_ERGO_X86 1
+#endif
+
+#if defined(MAYA_ERGO_X86)
+struct Q1SignTable {
+    uint32_t w[256][8];
+    Q1SignTable() {
+        for (int b = 0; b < 256; ++b)
+            for (int j = 0; j < 8; ++j) w[b][j] = ((b >> j) & 1u) ? 0u : 0x80000000u;
+    }
+};
+inline const Q1SignTable& q1_sign_table() { static const Q1SignTable t; return t; }
+
+__attribute__((target("avx2"))) inline float dot_q1_0_avx2(const uint8_t* p, const float* x, int64_t k) {
+    const uint32_t (*tab)[8] = q1_sign_table().w;
+    float s = 0.f;
+    for (int64_t b = 0; b < k; b += 128, p += 18, x += 128) {
+        uint16_t dh;
+        std::memcpy(&dh, p, 2);
+        const uint8_t* qs = p + 2;
+        __m256 acc = _mm256_setzero_ps();
+        for (int t = 0; t < 16; ++t) {
+            const __m256i m = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(tab[qs[t]]));
+            const __m256 xv = _mm256_loadu_ps(x + t * 8);
+            acc = _mm256_add_ps(acc, _mm256_xor_ps(xv, _mm256_castsi256_ps(m)));
+        }
+        __m128 lo = _mm256_castps256_ps128(acc), hi = _mm256_extractf128_ps(acc, 1);
+        lo = _mm_add_ps(lo, hi);
+        lo = _mm_hadd_ps(lo, lo);
+        lo = _mm_hadd_ps(lo, lo);
+        s += _mm_cvtss_f32(lo) * h2f(dh);
+    }
+    return s;
+}
+#endif
+
+inline float dot_q1_0_scalar(const uint8_t* p, const float* x, int64_t k) {
+    float s = 0.f;
+    for (int64_t b = 0; b < k; b += 128, p += 18, x += 128) {
+        uint16_t dh;
+        std::memcpy(&dh, p, 2);
+        const uint8_t* qs = p + 2;
+        float acc = 0.f;
+        for (int t = 0; t < 16; ++t) {
+            const uint8_t byte = qs[t];
+            for (int j = 0; j < 8; ++j) acc += ((byte >> j) & 1u) ? x[t * 8 + j] : -x[t * 8 + j];
+        }
+        s += h2f(dh) * acc;
+    }
+    return s;
+}
+
+inline float dot_q1_0(const uint8_t* p, const float* x, int64_t k) {
+#if defined(MAYA_ERGO_X86)
+    static const bool avx2 = __builtin_cpu_supports("avx2");
+    if (avx2) return dot_q1_0_avx2(p, x, k);
+#endif
+    return dot_q1_0_scalar(p, x, k);
+}
+
 struct TensorRef {
     const GgufFile* file = nullptr;
     const TensorInfo* info = nullptr;
     const uint8_t* data = nullptr;
     uint32_t type = 0;
     int64_t ne0 = 0, ne1 = 0, ne2 = 0;
+    uint64_t off = 0;   // absolute file offset of the tensor's first byte (the direct reads')
+    int fi = 0;         // its file's index in Ergo::files
 };
 
 struct Ergo {
@@ -142,12 +212,46 @@ struct Ergo {
     bool pool_stop = false;
     double vram_gb = 0.0;
     ergo::GpuExperts gpu;
-    size_t cache_max = 0;   // RAM expert cache (0: off; the page cache wins on this PC)
+    // The RAM expert cache (--ssd-cache, DS4's name; --expert-cache-gb, the old one).  A slot holds one expert's up
+    // and down rows; LRU (or LFU by heat) picks the one that gives way, so a hot expert can take a cold one's place -
+    // the page cache knows none of that, and the model does not fit beside it.
+    size_t cache_max = 0;   // bytes at most (0: off)
     size_t cache_bytes = 0;
+    bool cache_auto = false;   // --ssd-cache auto: RAM free less a margin
+    bool cache_direct = true;  // O_DIRECT reads into the slots (MAYA_ERGO_DIRECT=0: through the page cache)
+    int cache_policy = 0;   // 0 lru, 1 lfu
+    size_t expert_bytes = 0;   // one pass over every routed expert (auto's cap)
     std::mutex cache_mu;
-    struct Cached { std::vector<uint8_t> up, down; };
-    std::unordered_map<int64_t, Cached> cache;
-    std::unordered_set<int64_t> seen;
+    struct Cached {
+        std::vector<uint8_t> up, down;   // room for a 4096-byte alignment
+        size_t up_lead = 0, dn_lead = 0; // where the matrix starts in the aligned read
+        uint8_t* up_ptr = nullptr;       // the aligned start (up.data() when the read is not direct)
+        uint8_t* dn_ptr = nullptr;
+        int64_t key = -1;
+        int prev = -1, next = -1;   // the LRU list (head: the most recently used)
+        uint32_t heat = 0;
+        bool loading = false;       // a reader is filling it: this token reads the mapping instead of waiting
+        uint64_t epoch = 0;         // the layer fetch that last used it (never a victim in the same layer)
+    };
+    std::vector<Cached> cache_slots;
+    std::unordered_map<int64_t, int> cache_index;
+    int lru_head = -1, lru_tail = -1;
+    uint64_t cache_hits = 0, cache_misses = 0, cache_evicted = 0;
+    uint64_t cache_epoch = 0;   // bumped for every layer's fetch: its slots are in use, not victims
+    std::vector<int> direct_fd;   // per file: O_RDONLY|O_DIRECT (-1: none)
+
+    static uint64_t ram_avail_bytes() {
+#if defined(__linux__)
+        std::ifstream f("/proc/meminfo");
+        std::string k, u;
+        uint64_t v = 0;
+        while (f >> k >> v >> u)
+            if (k == "MemAvailable:") return v * 1024ull;
+        return 0;
+#else
+        return 0;
+#endif
+    }
 
     void load(const std::string& first) {
         // open the first shard and every shard it names (split.count)
@@ -166,18 +270,37 @@ struct Ergo {
                 files.emplace_back(std::make_unique<GgufFile>(prefix + "-" + num + "-of-" + tail));
             }
         }
-        for (auto& f : files)
-            for (const auto& ti : f->tensors()) {
+        for (size_t fi = 0; fi < files.size(); ++fi) {
+            const GgufFile& f = *files[fi];
+            for (const auto& ti : f.tensors()) {
                 TensorRef r;
-                r.file = f.get();
+                r.file = &f;
                 r.info = &ti;
-                r.data = f->tensor_data(ti);
+                r.data = f.tensor_data(ti);
                 r.type = ti.type;
                 r.ne0 = ti.shape.size() > 0 ? (int64_t) ti.shape[0] : 1;
                 r.ne1 = ti.shape.size() > 1 ? (int64_t) ti.shape[1] : 1;
                 r.ne2 = ti.shape.size() > 2 ? (int64_t) ti.shape[2] : 1;
+                r.off = f.data_start() + ti.offset;
+                r.fi = (int) fi;
                 t.emplace(ti.name, r);
             }
+        }
+        // the unbuffered handles the expert slots read through (--ssd-cache; a file system that refuses O_DIRECT
+        // keeps -1 and the slots copy from the mapping instead)
+        {
+            const char* e = std::getenv("MAYA_ERGO_DIRECT");
+            cache_direct = !(e && e[0] == '0');
+            for (auto& f : files) {
+                int fd = -1;
+#if defined(__linux__)
+                if (cache_direct) fd = ::open(f->path().c_str(), O_RDONLY | O_DIRECT);
+#else
+                (void) f;
+#endif
+                direct_fd.push_back(fd);
+            }
+        }
         const GgufFile& g = *files[0];
         auto num = [&](const char* k, double d = -1) -> double {
             const auto* v = g.get(k);
@@ -207,11 +330,32 @@ struct Ergo {
         const auto* eosv = g.get("tokenizer.ggml.eos_token_id");
         eos = eosv ? (int) eosv->u : -1;
         n_vocab = (int) t.at("token_embd.weight").ne1;
+        // one pass over the routed experts, what --ssd-cache auto's cap is
+        {
+            const std::string b = "blk." + std::to_string(n_dense) + ".";
+            int e1 = 1, b1 = 1, e2 = 1, b2 = 1;
+            maya::block_geometry(at(b + "ffn_up_exps.weight").type, e1, b1);
+            maya::block_geometry(at(b + "ffn_down_exps.weight").type, e2, b2);
+            const size_t upb = (size_t) (n_embd / e1) * (size_t) b1 * (size_t) n_ff_exp;
+            const size_t dnb = (size_t) (n_ff_exp / e2) * (size_t) b2 * (size_t) n_embd;
+            expert_bytes = (size_t) (n_layer - n_dense) * (size_t) n_expert * (upb + dnb);
+        }
         if (vram_gb > 0.0) {
             std::string gerr;
             if (!gpu.init(n_embd, n_ff_exp, vram_gb, gerr))
                 std::fprintf(stderr, "%s: GPU experts off (%s)\n", kEngineName, gerr.c_str());
         }
+        if (cache_auto) {
+            const uint64_t avail = ram_avail_bytes();
+            const uint64_t room = 12ull << 30;
+            uint64_t b = avail > room ? avail - room : 0;
+            if (b > expert_bytes) b = expert_bytes;
+            cache_max = b >= (4ull << 30) ? (size_t) b : 0;
+        }
+        if (cache_max > 0)
+            std::fprintf(stderr, "%s: expert cache %.1f GB (%s%s), %zu experts a pass\n", kEngineName,
+                         (double) cache_max / 1e9, cache_policy == 1 ? "lfu" : "lru",
+                         cache_auto ? ", auto" : "", expert_bytes ? cache_max / (expert_bytes / (size_t) ((n_layer - n_dense) * n_expert)) : 0);
         const auto* sw = g.get("ergo.attention.sliding_window_pattern");
         if (sw) {
             for (const auto& it : sw->items) swa.push_back(it.u != 0);
@@ -298,6 +442,15 @@ struct Ergo {
                 std::memcpy(&d, &bits, 4);
                 for (int j = 0; j < 32; ++j) out[i + j] = (float) (int8_t) q[2 + j] * d;
             }
+        } else if (w.type == 41) {   // Q1_0
+            for (int64_t i = 0; i < k; i += 128) {
+                const uint8_t* q = p + (i / 128) * 18;
+                uint16_t d16;
+                std::memcpy(&d16, q, 2);
+                const float d = h2f(d16);
+                for (int j = 0; j < 128; ++j)
+                    out[i + j] = ((q[2 + (j >> 3)] >> (j & 7)) & 1u) ? d : -d;
+            }
         } else {
             throw std::runtime_error("dequant_row: type " + std::string(maya::ggml_type_name(w.type)));
         }
@@ -356,6 +509,14 @@ struct Ergo {
         }
         pool_cv.notify_all();
         for (auto& t : pool_workers) t.join();
+#if defined(__linux__)
+        for (int fd : direct_fd)
+            if (fd >= 0) ::close(fd);
+#endif
+        if (cache_max > 0 && cache_hits + cache_misses > 0)
+            std::fprintf(stderr, "%s: cache hits %llu misses %llu evicted %llu, %.1f of %.1f GB used\n",
+                         kEngineName, (unsigned long long) cache_hits, (unsigned long long) cache_misses,
+                         (unsigned long long) cache_evicted, (double) cache_bytes / 1e9, (double) cache_max / 1e9);
     }
 
     // One thread's rows [r0, r1) of a matvec; `act` is the quantized x for the
@@ -377,6 +538,9 @@ struct Ergo {
                 for (int64_t i = 0; i < k; ++i) s += row[(size_t) i] * x[i];
                 out[r] = s;
             }
+        } else if (w.type == 41) {   // Q1_0
+            for (int64_t r = r0; r < r1; ++r)
+                out[r] = dot_q1_0(w.data + (size_t) r * rb, x, k);
         } else {
             const void* ap[1] = {act};
             float* op[1] = {out};
@@ -390,7 +554,7 @@ struct Ergo {
         const size_t rb = (size_t) ((k / elems) * bytes);
         std::vector<uint8_t> act;
         const void* ap = nullptr;
-        if (w.type != 0 && w.type != 1) {
+        if (w.type != 0 && w.type != 1 && w.type != 41) {
             const int act_t = maya::ds4::gguf::iq_cpu_act_type((int) w.type);
             if (act_t < 0) throw std::runtime_error("no CPU rows for type " + std::string(maya::ggml_type_name(w.type)));
             act.resize((size_t) k * 4 + 256);
@@ -404,37 +568,144 @@ struct Ergo {
         });
     }
 
-    void cached_expert(int il, int e, const uint8_t* up0, const uint8_t* dn0, size_t upb, size_t dnb,
-                       const uint8_t*& up, const uint8_t*& down) {
-        up = up0;
-        down = dn0;
-        if (cache_max == 0) return;
-        const int64_t key = ((int64_t) il << 32) | (uint32_t) e;
-        std::lock_guard<std::mutex> lock(cache_mu);
-        auto it = cache.find(key);
-        if (it != cache.end()) {
-            up = it->second.up.data();
-            down = it->second.down.data();
-            return;
-        }
-        if (!seen.insert(key).second) {   // second use: keep it
-            if (cache_bytes + upb + dnb <= cache_max) {
-                Cached c;
-                c.up.resize(upb);
-                c.down.resize(dnb);
-                std::memcpy(c.up.data(), up0, upb);
-                std::memcpy(c.down.data(), dn0, dnb);
-                drop_range(up0, upb);
-                drop_range(dn0, dnb);
-                cache_bytes += upb + dnb;
-                auto ins = cache.emplace(key, std::move(c)).first;
-                up = ins->second.up.data();
-                down = ins->second.down.data();
-            }
-        }
+    void lru_unlink(int i) {
+        Cached& c = cache_slots[(size_t) i];
+        if (c.prev >= 0) cache_slots[(size_t) c.prev].next = c.next;
+        else lru_head = c.next;
+        if (c.next >= 0) cache_slots[(size_t) c.next].prev = c.prev;
+        else lru_tail = c.prev;
+        c.prev = c.next = -1;
     }
 
-    static void prefetch_range(const uint8_t* p, size_t n) {
+    void lru_push_front(int i) {
+        Cached& c = cache_slots[(size_t) i];
+        c.prev = -1;
+        c.next = lru_head;
+        if (lru_head >= 0) cache_slots[(size_t) lru_head].prev = i;
+        lru_head = i;
+        if (lru_tail < 0) lru_tail = i;
+    }
+
+    // The slot that gives way: LRU's tail, or (--ssd-policy lfu) the lowest heat among the tail's first 64.  A slot a
+    // reader is filling never gives way.
+    int lru_victim() {
+        if (lru_tail < 0) return -1;
+        if (cache_policy != 1) {
+            int i = lru_tail;
+            while (i >= 0 && (cache_slots[(size_t) i].loading || cache_slots[(size_t) i].epoch == cache_epoch))
+                i = cache_slots[(size_t) i].prev;
+            return i;
+        }
+        int best = -1;
+        int i = lru_tail;
+        for (int n = 0; i >= 0 && n < 64; ++n, i = cache_slots[(size_t) i].prev) {
+            const Cached& c = cache_slots[(size_t) i];
+            if (c.loading || c.epoch == cache_epoch) continue;
+            if (best < 0 || c.heat < cache_slots[(size_t) best].heat) best = i;
+        }
+        return best;
+    }
+
+    static uint8_t* align4096(uint8_t* p) {
+        return reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(p) + 4095u) & ~(uintptr_t) 4095u);
+    }
+
+    static bool pread_direct(int fd, uint64_t off, uint8_t* dst, size_t len) {
+#if defined(__linux__)
+        if (fd < 0) return false;
+        const size_t n = (len + 4095) & ~(size_t) 4095;
+        const ssize_t got = ::pread(fd, dst, n, (off_t) off);
+        return got >= (ssize_t) len;
+#else
+        (void) fd; (void) off; (void) dst; (void) len;
+        return false;
+#endif
+    }
+
+    void cached_expert(int il, int e, const TensorRef& up, const TensorRef& down, size_t upb, size_t dnb,
+                       const uint8_t*& up_p, const uint8_t*& dn_p) {
+        const uint8_t* up0 = up.data + (size_t) e * upb;
+        const uint8_t* dn0 = down.data + (size_t) e * dnb;
+        up_p = up0;
+        dn_p = dn0;
+        if (cache_max == 0) return;
+        const int64_t key = ((int64_t) il << 32) | (uint32_t) e;
+        std::unique_lock<std::mutex> lock(cache_mu);
+        auto it = cache_index.find(key);
+        if (it != cache_index.end()) {
+            const int i = it->second;
+            Cached& c = cache_slots[(size_t) i];
+            if (c.loading) { lock.unlock(); return; }   // being filled: this token reads the mapping
+            lru_unlink(i);
+            lru_push_front(i);
+            if (cache_policy == 1 && c.heat != UINT32_MAX) ++c.heat;
+            c.epoch = cache_epoch;
+            ++cache_hits;
+            up_p = c.up_ptr + c.up_lead;
+            dn_p = c.dn_ptr + c.dn_lead;
+            return;
+        }
+        ++cache_misses;
+        const size_t need = upb + dnb;
+        if (need > cache_max) return;
+        int slot;
+        if (cache_bytes + need <= cache_max) {
+            slot = (int) cache_slots.size();
+            cache_slots.emplace_back();
+            cache_bytes += need;
+        } else {
+            slot = lru_victim();
+            if (slot < 0) return;
+            ++cache_evicted;
+            lru_unlink(slot);
+            cache_index.erase(cache_slots[(size_t) slot].key);
+        }
+        Cached& c = cache_slots[(size_t) slot];
+        if (c.up.size() != upb + 8192) c.up.resize(upb + 8192);
+        if (c.down.size() != dnb + 8192) c.down.resize(dnb + 8192);
+        // O_DIRECT: the read lands in the slot itself - no page cache copy, nothing dropped - starting at the page
+        // the matrix begins on, so the matrix sits at that page's offset in the slot.
+        const uint64_t off_up = up.off + (uint64_t) e * upb;
+        const uint64_t off_dn = down.off + (uint64_t) e * dnb;
+        const size_t lu = (size_t) (off_up & 4095ull), ld = (size_t) (off_dn & 4095ull);
+        c.up_ptr = align4096(c.up.data());
+        c.dn_ptr = align4096(c.down.data());
+        c.up_lead = lu;
+        c.dn_lead = ld;
+        c.key = key;
+        c.heat = 1;
+        c.epoch = cache_epoch;
+        c.loading = true;
+        cache_index[key] = slot;
+        lru_push_front(slot);
+        const int fu = up.fi < (int) direct_fd.size() ? direct_fd[(size_t) up.fi] : -1;
+        const int fd = down.fi < (int) direct_fd.size() ? direct_fd[(size_t) down.fi] : -1;
+        uint8_t* dst_up = c.up_ptr;
+        uint8_t* dst_dn = c.dn_ptr;
+        lock.unlock();   // the 8 experts' reads overlap; the slot's buffers do not move (the index got it first)
+        if (!(pread_direct(fu, off_up - lu, dst_up, lu + upb) &&
+              pread_direct(fd, off_dn - ld, dst_dn, ld + dnb))) {
+            std::memcpy(dst_up, up0, upb);
+            std::memcpy(dst_dn, dn0, dnb);
+            drop_range(up0, upb);
+            drop_range(dn0, dnb);
+            lock.lock();
+            Cached& d = cache_slots[(size_t) slot];
+            d.up_lead = d.dn_lead = 0;
+            d.loading = false;
+            up_p = d.up_ptr;
+            dn_p = d.dn_ptr;
+            return;
+        }
+        lock.lock();
+        Cached& d = cache_slots[(size_t) slot];
+        d.loading = false;
+        up_p = dst_up + lu;
+        dn_p = dst_dn + ld;
+    }
+
+    void prefetch_range(const uint8_t* p, size_t n) const {
+        if (cache_max > 0 && cache_direct) return;   // the slots read O_DIRECT: warming the mapping would pollute
 #if defined(__linux__)
         static const size_t page = (size_t) sysconf(_SC_PAGESIZE);
         const uintptr_t a = (uintptr_t) p & ~(uintptr_t) (page - 1);
@@ -617,7 +888,7 @@ struct Ergo {
         int elems = 1, bytes = 1;
         if (!maya::block_geometry(w.type, elems, bytes)) throw std::runtime_error("type not supported");
         const size_t rb = (size_t) ((k / elems) * bytes);
-        if (w.type == 0 || w.type == 1) {
+        if (w.type == 0 || w.type == 1 || w.type == 41) {
             if (nt == 1) { matvec(w, k, rows, x, out); return; }
             parallel_for(nt, [&](int t) {
                 matvec_rows(w, k, x + (size_t) t * k, out + (size_t) t * rows, 0, rows, rb, nullptr);
@@ -805,25 +1076,34 @@ struct Ergo {
                     for (auto& kvp : by_e) groups.push_back({kvp.first, std::move(kvp.second), {}});
                 }
                 if (T == 1 && !gpu.on() && !groups.empty()) {
+                    ++cache_epoch;   // this layer's slots are in use: no victim among them
                     // One token: the 8 routed experts' rows are split across the pool (each expert is
                     // a GEMV of 8192x4096 / 4096x8192, and the CPU lane is otherwise 8 threads).
-                    const int act_t = maya::ds4::gguf::iq_cpu_act_type((int) up.type);
+                    const bool q1u = up.type == 41, q1d = down.type == 41;
+                    const int act_t = q1u ? 0 : maya::ds4::gguf::iq_cpu_act_type((int) up.type);
                     for (auto& g : groups) {
                         g.d.assign((size_t) E, 0.f);
                         g.ubuf.assign((size_t) n_ff_exp, 0.f);
-                        const uint8_t* up0 = up.data + (size_t) g.e * n_ff_exp * up_rb;
-                        const uint8_t* dn0 = down.data + (size_t) g.e * E * dn_rb;
-                        cached_expert(il, g.e, up0, dn0, (size_t) n_ff_exp * up_rb, (size_t) E * dn_rb,
+                    }
+                    // one token routes 8 experts: their reads (the cache's misses) go out one thread each, so the
+                    // 8 O_DIRECT reads overlap instead of waiting behind each other
+                    parallel_for((int) groups.size(), [&](int i) {
+                        Group& g = groups[(size_t) i];
+                        cached_expert(il, g.e, up, down, (size_t) n_ff_exp * up_rb, (size_t) E * dn_rb,
                                       g.up_data, g.dn_data);
+                    });
+                    for (auto& g : groups) {
                         prefetch_range(g.up_data, (size_t) n_ff_exp * up_rb);
                         prefetch_range(g.dn_data, (size_t) E * dn_rb);
                         g.acts.resize(1);
                         g.ap.resize(1);
                         g.op.resize(1);
                         g.acts[0].resize((size_t) E * 4 + 256);
-                        maya::ds4::gguf::iq_cpu_quant(act_t, xnb.data() + (size_t) g.ents[0].first * E, E,
-                                                     g.acts[0].data());
-                        g.ap[0] = g.acts[0].data();
+                        if (!q1u) {
+                            maya::ds4::gguf::iq_cpu_quant(act_t, xnb.data() + (size_t) g.ents[0].first * E, E,
+                                                          g.acts[0].data());
+                            g.ap[0] = g.acts[0].data();
+                        }
                         g.op[0] = g.ubuf.data();
                     }
                     struct Task { Group* g; int r0, r1; };
@@ -835,8 +1115,14 @@ struct Ergo {
                             tasks.push_back({&g, n_ff_exp * c / uck, n_ff_exp * (c + 1) / uck});
                     parallel_for((int) tasks.size(), [&](int i) {
                         const Task& t = tasks[(size_t) i];
-                        maya::ds4::gguf::iq_cpu_rows((int) up.type, t.g->up_data, up_rb, E, t.g->ap.data(), 1,
-                                                     t.g->op.data(), t.r0, t.r1);
+                        if (q1u) {
+                            const float* xt = xnb.data() + (size_t) t.g->ents[0].first * E;
+                            for (int r = t.r0; r < t.r1; ++r)
+                                t.g->op[0][r] = dot_q1_0(t.g->up_data + (size_t) r * up_rb, xt, E);
+                        } else {
+                            maya::ds4::gguf::iq_cpu_rows((int) up.type, t.g->up_data, up_rb, E, t.g->ap.data(), 1,
+                                                         t.g->op.data(), t.r0, t.r1);
+                        }
                     });
                     parallel_for((int) groups.size(), [&](int i) {
                         Group& g = groups[(size_t) i];
@@ -844,13 +1130,15 @@ struct Ergo {
                             float& v = g.ubuf[(size_t) j];
                             v = std::max(0.f, v) * std::max(0.f, v);
                         }
-                        const int dact = maya::ds4::gguf::iq_cpu_act_type((int) down.type);
+                        const int dact = q1d ? 0 : maya::ds4::gguf::iq_cpu_act_type((int) down.type);
                         g.dacts.resize(1);
                         g.dap.resize(1);
                         g.dop.resize(1);
                         g.dacts[0].resize((size_t) n_ff_exp * 4 + 256);
-                        maya::ds4::gguf::iq_cpu_quant(dact, g.ubuf.data(), n_ff_exp, g.dacts[0].data());
-                        g.dap[0] = g.dacts[0].data();
+                        if (!q1d) {
+                            maya::ds4::gguf::iq_cpu_quant(dact, g.ubuf.data(), n_ff_exp, g.dacts[0].data());
+                            g.dap[0] = g.dacts[0].data();
+                        }
                         g.dop[0] = g.d.data();
                     });
                     tasks.clear();
@@ -860,14 +1148,21 @@ struct Ergo {
                             tasks.push_back({&g, E * c / dck, E * (c + 1) / dck});
                     parallel_for((int) tasks.size(), [&](int i) {
                         const Task& t = tasks[(size_t) i];
-                        maya::ds4::gguf::iq_cpu_rows((int) down.type, t.g->dn_data, dn_rb, n_ff_exp,
-                                                     t.g->dap.data(), 1, t.g->dop.data(), t.r0, t.r1);
+                        if (q1d) {
+                            for (int r = t.r0; r < t.r1; ++r)
+                                t.g->dop[0][r] = dot_q1_0(t.g->dn_data + (size_t) r * dn_rb, t.g->ubuf.data(),
+                                                           n_ff_exp);
+                        } else {
+                            maya::ds4::gguf::iq_cpu_rows((int) down.type, t.g->dn_data, dn_rb, n_ff_exp,
+                                                         t.g->dap.data(), 1, t.g->dop.data(), t.r0, t.r1);
+                        }
                     });
                     parallel_for((int) groups.size(), [&](int i) {
                         Group& g = groups[(size_t) i];
                         rmsnorm(reinterpret_cast<const float*>(pn.data) + (size_t) g.e * E, g.d.data(), E, eps);
                     });
                 } else {
+                ++cache_epoch;   // this layer's slots are in use: no victim among them
                 std::atomic<size_t> next{0};
                 auto worker = [&] {
                     std::vector<float> ubuf;
@@ -882,11 +1177,9 @@ struct Ergo {
                         const int nt = (int) g.ents.size();
                         ubuf.assign((size_t) nt * n_ff_exp, 0.f);
                         g.d.assign((size_t) nt * E, 0.f);
-                        const uint8_t* up0 = up.data + (size_t) e * n_ff_exp * up_rb;
-                        const uint8_t* dn0 = down.data + (size_t) e * E * dn_rb;
-                        const uint8_t* up_data = up0;
-                        const uint8_t* dn_data = dn0;
-                        cached_expert(il, e, up0, dn0, (size_t) n_ff_exp * up_rb, (size_t) E * dn_rb,
+                        const uint8_t* up_data = nullptr;
+                        const uint8_t* dn_data = nullptr;
+                        cached_expert(il, e, up, down, (size_t) n_ff_exp * up_rb, (size_t) E * dn_rb,
                                       up_data, dn_data);
                         if (T == 1 && gpu.on() && nt == 1 && up.type == 16 && down.type == 16) {
                             const int t = g.ents[0].first;
@@ -908,35 +1201,57 @@ struct Ergo {
                             prefetch_range(up.data + (size_t) ne * n_ff_exp * up_rb, (size_t) n_ff_exp * up_rb);
                             prefetch_range(down.data + (size_t) ne * E * dn_rb, (size_t) E * dn_rb);
                         }
-                        const int act_t = maya::ds4::gguf::iq_cpu_act_type((int) up.type);
+                        const bool q1u = up.type == 41;
+                        const int act_t = q1u ? 0 : maya::ds4::gguf::iq_cpu_act_type((int) up.type);
                         acts.assign((size_t) nt, {});
                         ap.assign((size_t) nt, nullptr);
                         op.assign((size_t) nt, nullptr);
                         for (int k = 0; k < nt; ++k) {
-                            acts[(size_t) k].resize((size_t) E * 4 + 256);
-                            maya::ds4::gguf::iq_cpu_quant(act_t, xnb.data() + (size_t) g.ents[(size_t) k].first * E, E,
-                                                         acts[(size_t) k].data());
-                            ap[(size_t) k] = acts[(size_t) k].data();
+                            if (!q1u) {
+                                acts[(size_t) k].resize((size_t) E * 4 + 256);
+                                maya::ds4::gguf::iq_cpu_quant(act_t, xnb.data() + (size_t) g.ents[(size_t) k].first * E, E,
+                                                              acts[(size_t) k].data());
+                                ap[(size_t) k] = acts[(size_t) k].data();
+                            }
                             op[(size_t) k] = ubuf.data() + (size_t) k * n_ff_exp;
                         }
-                        maya::ds4::gguf::iq_cpu_rows((int) up.type, ue.data, up_rb, E, ap.data(), nt, op.data(), 0, n_ff_exp);
+                        if (q1u) {
+                            for (int k = 0; k < nt; ++k) {
+                                const float* xt = xnb.data() + (size_t) g.ents[(size_t) k].first * E;
+                                for (int r = 0; r < n_ff_exp; ++r)
+                                    op[(size_t) k][r] = dot_q1_0(ue.data + (size_t) r * up_rb, xt, E);
+                            }
+                        } else {
+                            maya::ds4::gguf::iq_cpu_rows((int) up.type, ue.data, up_rb, E, ap.data(), nt, op.data(), 0, n_ff_exp);
+                        }
                         for (int k = 0; k < nt; ++k)
                             for (int i = 0; i < n_ff_exp; ++i) {
                                 float& v = ubuf[(size_t) k * n_ff_exp + i];
                                 v = std::max(0.f, v) * std::max(0.f, v);
                             }
-                        const int dact = maya::ds4::gguf::iq_cpu_act_type((int) down.type);
+                        const bool q1d = down.type == 41;
+                        const int dact = q1d ? 0 : maya::ds4::gguf::iq_cpu_act_type((int) down.type);
                         dacts.assign((size_t) nt, {});
                         dap.assign((size_t) nt, nullptr);
                         dop.assign((size_t) nt, nullptr);
                         for (int k = 0; k < nt; ++k) {
-                            dacts[(size_t) k].resize((size_t) n_ff_exp * 4 + 256);
-                            maya::ds4::gguf::iq_cpu_quant(dact, ubuf.data() + (size_t) k * n_ff_exp, n_ff_exp,
-                                                         dacts[(size_t) k].data());
-                            dap[(size_t) k] = dacts[(size_t) k].data();
+                            if (!q1d) {
+                                dacts[(size_t) k].resize((size_t) n_ff_exp * 4 + 256);
+                                maya::ds4::gguf::iq_cpu_quant(dact, ubuf.data() + (size_t) k * n_ff_exp, n_ff_exp,
+                                                              dacts[(size_t) k].data());
+                                dap[(size_t) k] = dacts[(size_t) k].data();
+                            }
                             dop[(size_t) k] = g.d.data() + (size_t) k * E;
                         }
-                        maya::ds4::gguf::iq_cpu_rows((int) down.type, de.data, dn_rb, n_ff_exp, dap.data(), nt, dop.data(), 0, E);
+                        if (q1d) {
+                            for (int k = 0; k < nt; ++k) {
+                                const float* ht = ubuf.data() + (size_t) k * n_ff_exp;
+                                for (int r = 0; r < E; ++r)
+                                    dop[(size_t) k][r] = dot_q1_0(de.data + (size_t) r * dn_rb, ht, n_ff_exp);
+                            }
+                        } else {
+                            maya::ds4::gguf::iq_cpu_rows((int) down.type, de.data, dn_rb, n_ff_exp, dap.data(), nt, dop.data(), 0, E);
+                        }
                         for (int k = 0; k < nt; ++k)
                             rmsnorm(reinterpret_cast<const float*>(pn.data) + (size_t) e * E,
                                     g.d.data() + (size_t) k * E, E, eps);
@@ -1069,6 +1384,7 @@ int main(int argc, char** argv) {
     int threads = 8;
     double cache_gb = 0.0;
     double vram_gb = 0.0;
+    int ssd_policy = 0;
     try {
         for (int i = 1; i < argc; ++i) {
             std::string a = argv[i];
@@ -1089,7 +1405,16 @@ int main(int argc, char** argv) {
             else if (a == "--eos") eos = std::stoi(next());
             else if (a == "--gpus") { (void) next(); }
             else if (a == "--threads") threads = std::max(1, std::stoi(next()));
-            else if (a == "--expert-cache-gb") cache_gb = std::max(0.0, std::stod(next()));
+            else if (a == "--expert-cache-gb" || a == "--ssd-cache" || a == "--expert-cache") {
+                const std::string v = next();
+                if (v == "auto") cache_gb = -1.0;
+                else if (v == "off") cache_gb = 0.0;
+                else cache_gb = std::max(0.0, std::stod(v));
+            }
+            else if (a == "--ssd-policy") {
+                const std::string v = next();
+                ssd_policy = v == "lfu" ? 1 : 0;
+            }
             else if (a == "--vram-cache-gb") vram_gb = std::max(0.0, std::stod(next()));
             else throw std::runtime_error("unknown option " + a);
         }
@@ -1097,7 +1422,9 @@ int main(int argc, char** argv) {
         m.ctx = ctx;
         m.kv_f32 = kv_f32;
         m.threads = threads;
-        m.cache_max = (size_t) (cache_gb * 1024.0 * 1024.0 * 1024.0);
+        m.cache_max = cache_gb > 0 ? (size_t) (cache_gb * 1024.0 * 1024.0 * 1024.0) : 0;
+        m.cache_auto = cache_gb < 0;
+        m.cache_policy = ssd_policy;
         m.vram_gb = vram_gb;
         m.load(model);
         m.pool_start(threads);

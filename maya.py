@@ -12986,8 +12986,18 @@ def ergo_model_step(a, d: Path) -> Path | None:
     if not files:
         fail(f"{ERGO_MANIFEST} lists no Ergo files", "fix the download table, or pass --model-dir <folder>")
     missing = [f for f in files if file_incomplete(m, f)]
-    if missing and not offer_download(a, ERGO_SHOWN, d, files, m):
-        return None
+    if missing:
+        # A model of the user's own in the folder (--model-dir: a quant the table does not list, e.g. the Q1_0 one
+        # this branch's engine learned): use it as is - no pinned size, no sha256.  Only when no file of the pinned
+        # set is there at all: a half-finished download keeps its own path.
+        pinned_some = any((d / n).exists() for n in m["files"])
+        local = None if pinned_some else ergo_find_shard(d)
+        if local is not None and not getattr(a, "download_model", False):
+            warn(f"{ERGO_SHOWN}: using {local.name} ({local.stat().st_size / 1e9:.0f} GB) from {d} - not the pinned "
+                 f"IQ2_XXS set of {ERGO_MANIFEST.name}, so its sha256 is not checked")
+            return local
+        if not offer_download(a, ERGO_SHOWN, d, files, m):
+            return None
     for f in files:
         if not sha256_checked(f, m["sha256"][f.name]):
             fail(f"{f.name}: the sha256 does not match the published one - still being downloaded, or damaged",
@@ -13055,16 +13065,15 @@ def write_config_ergo(a, pc: dict, meta: dict, gguf: Path, tok: Path, ctx: int, 
     # back in maya-ergo.json to try the GPU cache.
     vram_gb = sum(float(g.get("vram_gb") or 0) for g in pc.get("gpus") or [])
     biggest = max((float(g.get("vram_gb") or 0) for g in pc.get("gpus") or []), default=0.0)
-    fits_cards = vram_gb >= ERGO_MODEL_GB * 1.2
+    model_gb = gguf.stat().st_size / 1e9
+    fits_cards = vram_gb >= model_gb * 1.2
     vram_cache = (int(min(vram_gb * 0.8, 160.0)) if pc.get("backend") in ("cuda", "hip")
                   and biggest >= 64 and fits_cards else 0)
-    # When the whole model fits in RAM beside the context, keep it in an explicit RAM cache:
-    # the page cache does not always keep 285 GB on a busy server, and every miss is a disk read.
-    ram = mem_gb()[0] or 0.0
-    expert_cache = (int(ERGO_MODEL_GB / 1.073741824) + 4
-                    if ram >= ERGO_MODEL_GB + ergo_kv_gb(ctx) + 32 else 0)
+    # The RAM expert cache is DS4's --ssd-cache: sized at startup from the RAM free (less a 12 GB margin), an LRU/LFU
+    # slot list with eviction, so the hot experts stay and the cold ones give way.  A fixed --expert-cache-gb also
+    # works (0: off, the page cache only).
     args = ["--model", str(gguf), "--max-context", str(ctx), "--threads", str(threads),
-            "--expert-cache-gb", str(expert_cache), "--vram-cache-gb", str(vram_cache)]
+            "--ssd-cache", "auto", "--ssd-policy", "lfu", "--vram-cache-gb", str(vram_cache)]
     sampling, effort = Q.model_defaults({"installer": {"family": "ergo"}})
     cfg = {"exe": str(exe), "backend": pc.get("backend", "hip"), "gpu": gpus, "args": args, "cwd": str(ROOT),
            "tokenizer": str(tok), "chat_template": str(tok / "chat_template.jinja"),
@@ -13082,14 +13091,14 @@ def write_config_ergo(a, pc: dict, meta: dict, gguf: Path, tok: Path, ctx: int, 
             cfg[k] = getattr(a, k)
     if kept:
         ok("kept from the config before: " + ", ".join(kept))
-    cfg["installer"] = {"family": "ergo", "quant": "iq2_xxs", "models_dir": str(models_root),
+    cfg["installer"] = {"family": "ergo", "quant": ("q1_0" if "Q1_0" in gguf.name else "iq2_xxs"),
+                        "models_dir": str(models_root),
                         "model_dir": str(d), "written": time.strftime("%Y-%m-%d %H:%M")}
     if vram_cache == 0 and pc.get("backend") in ("cuda", "hip"):
-        warn("Ergo's experts are larger than the VRAM: the setup uses the CPU lane and the page cache (the GPU path "
+        warn("Ergo's experts are larger than the VRAM: the setup uses the CPU lane and the expert cache (the GPU path "
              "copies every routed expert over PCIe; put --vram-cache-gb <GB> in maya-ergo.json to try it)")
-    if expert_cache:
-        warn(f"the whole model is kept in RAM ({expert_cache} GiB): the first prompt reads it once, then the experts "
-             "come from memory (--expert-cache-gb 0 goes back to the page cache)")
+    warn("the expert cache is sized at startup (RAM free less 12 GB, LFU): the first prompt reads each expert once, "
+         "then the hot ones come from memory (--ssd-cache <GB> or off in maya-ergo.json overrides it)")
     cfg_path.write_text(json.dumps(N.env_out(cfg), indent=1), encoding="utf-8")
     if before:
         keep_config_backups(before)
@@ -13106,14 +13115,20 @@ def ergo_kv_gb(ctx: int) -> float:
     return (ctx * per_token + window) / 1e9
 
 
-def ergo_context_options() -> tuple:
+def ergo_local_model_gb(d: Path) -> float:
+    """The model's size on disk (a GGUF of the user's own in d), or the pinned set's when there is none yet."""
+    gguf = ergo_find_shard(d)
+    return gguf.stat().st_size / 1e9 if gguf is not None else ERGO_MODEL_GB
+
+
+def ergo_context_options(model_gb: float = ERGO_MODEL_GB) -> tuple:
     """(the contexts whose KV cache fits beside the model, the recommended one).  The model is
     mmap'd: when it fits in RAM, the rest is for the KV cache and the page cache; when it does
     not, half the RAM goes to the KV cache and half to the page cache (a longer context then
     only slows the model down)."""
     ram = mem_gb()[0] or 0.0
-    resident = ram >= ERGO_MODEL_GB + 16
-    room = ram - ERGO_MODEL_GB - 16.0 if resident else max(4.0, ram * 0.5)
+    resident = ram >= model_gb + 16
+    room = ram - model_gb - 16.0 if resident else max(4.0, ram * 0.5)
     fits = [c for c in ERGO_CONTEXTS if ergo_kv_gb(c) <= room]
     if not fits:
         fits = [ERGO_CONTEXTS[0]]
@@ -13143,11 +13158,11 @@ def set_up_ergo(a, prev: dict) -> Path | None:
                    Path(inst["models_dir"]) if inst.get("models_dir") else ROOT.parent / "Maya-data" / "models")
     d = (Path(a.model_dir).expanduser().resolve() if getattr(a, "model_dir", None) else
          Path(inst["model_dir"]) if inst.get("model_dir") else models_root / "Ergo-IQ2_XXS")
-    contexts, recommended = ergo_context_options()
+    contexts, recommended = ergo_context_options(ergo_local_model_gb(d))
     ctx = choose_context(a, prev_ctx, contexts, recommended, about=[
         "Context length = how much text the model sees at once (the chat, files, tool output). Ergo's KV cache lives "
         "in RAM (f16: 69 GB at 1M, 17 GB at 256K), and a longer context makes every answer slower:",
-        f"the model itself needs {ERGO_MODEL_GB:.0f} GB on disk; this PC has {mem_gb()[0]:.0f} GB of RAM:"])
+        f"the model itself needs {ergo_local_model_gb(d):.0f} GB on disk; this PC has {mem_gb()[0]:.0f} GB of RAM:"])
     ram = mem_gb()[0] or 0.0
     if a.context and ergo_kv_gb(ctx) > max(1.0, ram * 0.95):
         fail(f"a context of {ctx} tokens needs {ergo_kv_gb(ctx):.0f} GB of KV cache; this PC has {ram:.0f} GB of RAM",

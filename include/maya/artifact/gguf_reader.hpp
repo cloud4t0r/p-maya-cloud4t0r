@@ -182,6 +182,10 @@ inline bool block_geometry(uint32_t t, int& elems, int& bytes) {
         elems = 256;
         bytes = 98;
         return true;
+    case 19:   // IQ1_S
+        elems = 256;
+        bytes = 50;
+        return true;
     case 20:
         elems = 32;
         bytes = 18;
@@ -201,6 +205,10 @@ inline bool block_geometry(uint32_t t, int& elems, int& bytes) {
     case 29:   // IQ1_M
         elems = 256;
         bytes = 56;
+        return true;
+    case 41:   // Q1_0: an f16 scale and 128 sign bits
+        elems = 128;
+        bytes = 18;
         return true;
     case 42:
         elems = 64;
@@ -342,6 +350,7 @@ public:
 
     const std::vector<TensorInfo>& tensors() const { return tensors_; }
     const std::map<std::string, MetaValue>& metadata() const { return meta_; }
+    const std::string& path() const { return path_; }
     uint32_t version() const { return version_; }
     uint64_t data_start() const { return data_start_; }
     uint64_t file_size() const { return size_; }
