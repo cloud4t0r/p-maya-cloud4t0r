@@ -342,7 +342,8 @@ struct Ergo {
         }
         if (vram_gb > 0.0) {
             std::string gerr;
-            if (!gpu.init(n_embd, n_ff_exp, vram_gb, gerr))
+            const int etype = (int) at("blk." + std::to_string(n_dense) + ".ffn_up_exps.weight").type;
+            if (!gpu.init(n_embd, n_ff_exp, vram_gb, etype, gerr))
                 std::fprintf(stderr, "%s: GPU experts off (%s)\n", kEngineName, gerr.c_str());
         }
         if (cache_auto) {
@@ -1181,7 +1182,8 @@ struct Ergo {
                         const uint8_t* dn_data = nullptr;
                         cached_expert(il, e, up, down, (size_t) n_ff_exp * up_rb, (size_t) E * dn_rb,
                                       up_data, dn_data);
-                        if (T == 1 && gpu.on() && nt == 1 && up.type == 16 && down.type == 16) {
+                        if (T == 1 && gpu.on() && nt == 1 && up.type == down.type &&
+                            (up.type == 16 || up.type == 19)) {
                             const int t = g.ents[0].first;
                             if (gpu.run(il, e, up_data, dn_data, (size_t) n_ff_exp * up_rb, (size_t) E * dn_rb,
                                         xnb.data() + (size_t) t * E, g.d.data())) {

@@ -10,7 +10,8 @@ namespace ergo {
 
 class GpuExperts {
 public:
-    bool init(int n_embd, int n_ff_exp, double cache_gb, std::string& err);
+    /// type: the routed experts' ggml type (16 IQ2_XXS, 19 IQ1_S, ... - the ds4_iq kernels').
+    bool init(int n_embd, int n_ff_exp, double cache_gb, int type, std::string& err);
     bool on() const;
     /// up / down are host pointers (the mapped GGUF); out gets n_embd floats.
     bool run(int il, int e, const uint8_t* up, const uint8_t* down, size_t up_bytes, size_t down_bytes,

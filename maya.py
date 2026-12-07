@@ -13706,22 +13706,18 @@ def write_config_ergo(a, pc: dict, meta: dict, gguf: Path, tok: Path, ctx: int, 
     exe = exe_for_target(target)
     gpus = [int(g["index"]) for g in pc.get("gpus") or []]
     # (the dense/attention rows are split across this pool; the routed expert groups cap at 8)
-    threads = max(1, min(96, (os.cpu_count() or 8) - 2))
+    threads = max(1, min(96, (os.cpu_count() or 8) - 4))   # (SMT pays: 28 on the 16-core/32-thread PC)
     # Ergo's GPU path copies every routed expert over PCIe for each token, from pageable memory.
     # Unless the model fits in the cards, the page cache + the CPU lane are faster: measured on
     # the 62 GB machine, and the 285 GB model on 2x96 GB.  A user can put --vram-cache-gb <GB>
     # back in maya-ergo.json to try the GPU cache.
-    vram_gb = sum(float(g.get("vram_gb") or 0) for g in pc.get("gpus") or [])
-    biggest = max((float(g.get("vram_gb") or 0) for g in pc.get("gpus") or []), default=0.0)
-    model_gb = gguf.stat().st_size / 1e9
-    fits_cards = vram_gb >= model_gb * 1.2
-    vram_cache = (int(min(vram_gb * 0.8, 160.0)) if pc.get("backend") in ("cuda", "hip")
-                  and biggest >= 64 and fits_cards else 0)
-    # The RAM expert cache is DS4's --ssd-cache: sized at startup from the RAM free (less a 12 GB margin), an LRU/LFU
-    # slot list with eviction, so the hot experts stay and the cold ones give way.  A fixed --expert-cache-gb also
-    # works (0: off, the page cache only).
+    # The RAM expert store (--ssd-cache) is OFF by default: measured on the IQ1_S build (236 GB, 62 GB of RAM), the
+    # page cache alone is 2.6x faster (5.0 s/token vs 13.1) - the store's copies evict the 25 GB of dense tensors, and
+    # those are read at every token.  --ssd-cache <GB> / --ssd-policy stay there for a model that fits in RAM.
+    # The GPU expert path (--vram-cache-gb) is slower than the CPU lane for now: one host round trip per routed expert
+    # (the DS4 fused MoE kernels would be needed to change that), so it stays off.
     args = ["--model", str(gguf), "--max-context", str(ctx), "--threads", str(threads),
-            "--ssd-cache", "auto", "--ssd-policy", "lfu", "--vram-cache-gb", str(vram_cache)]
+            "--ssd-cache", "off", "--vram-cache-gb", "0"]
     sampling, effort = Q.model_defaults({"installer": {"family": "ergo"}})
     cfg = {"exe": str(exe), "backend": pc.get("backend", "hip"), "gpu": gpus, "args": args, "cwd": str(ROOT),
            "tokenizer": str(tok), "chat_template": str(tok / "chat_template.jinja"),
@@ -13742,11 +13738,10 @@ def write_config_ergo(a, pc: dict, meta: dict, gguf: Path, tok: Path, ctx: int, 
     cfg["installer"] = {"family": "ergo", "quant": ("q1_0" if "Q1_0" in gguf.name else "iq2_xxs"),
                         "models_dir": str(models_root),
                         "model_dir": str(d), "written": time.strftime("%Y-%m-%d %H:%M")}
-    if vram_cache == 0 and pc.get("backend") in ("cuda", "hip"):
-        warn("Ergo's experts are larger than the VRAM: the setup uses the CPU lane and the expert cache (the GPU path "
-             "copies every routed expert over PCIe; put --vram-cache-gb <GB> in maya-ergo.json to try it)")
-    warn("the expert cache is sized at startup (RAM free less 12 GB, LFU): the first prompt reads each expert once, "
-         "then the hot ones come from memory (--ssd-cache <GB> or off in maya-ergo.json overrides it)")
+    if pc.get("backend") in ("cuda", "hip"):
+        warn("Ergo's experts live on the CPU lane and in the page cache: the GPU path copies every routed expert over "
+             "PCIe and is slower today (--vram-cache-gb <GB> in maya-ergo.json tries it; the DS4 fused MoE kernels "
+             "would be needed for it to win)")
     cfg_path.write_text(json.dumps(N.env_out(cfg), indent=1), encoding="utf-8")
     if before:
         keep_config_backups(before)

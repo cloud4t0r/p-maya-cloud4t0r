@@ -45,6 +45,7 @@ namespace ergo {
 
 struct GpuExperts::Impl {
     int n_embd = 0, n_ff_exp = 0;
+    int type = 16;                      // the experts' ggml type (16 IQ2_XXS, 19 IQ1_S)
     size_t up_rb = 0, dn_rb = 0;
     std::mutex mu;
     bool ok = false;
@@ -63,13 +64,18 @@ struct GpuExperts::Impl {
     std::vector<Dev> devs;
 };
 
-bool GpuExperts::init(int n_embd, int n_ff_exp, double cache_gb, std::string& err) {
+bool GpuExperts::init(int n_embd, int n_ff_exp, double cache_gb, int type, std::string& err) {
     if (p) return p->ok;
     p = new Impl;
     p->n_embd = n_embd;
     p->n_ff_exp = n_ff_exp;
-    p->up_rb = maya::ds4::gguf::iq::row_bytes(maya::ds4::gguf::iq::kIQ2_XXS, n_embd);
-    p->dn_rb = maya::ds4::gguf::iq::row_bytes(maya::ds4::gguf::iq::kIQ2_XXS, n_ff_exp);
+    p->type = type;
+    p->up_rb = maya::ds4::gguf::iq::row_bytes(type, n_embd);
+    p->dn_rb = maya::ds4::gguf::iq::row_bytes(type, n_ff_exp);
+    if (p->up_rb == 0 || p->dn_rb == 0) {
+        err = "type " + std::to_string(type) + " has no GPU rows";
+        return false;
+    }
     int count = 0;
     if (cudaGetDeviceCount(&count) != cudaSuccess || count < 1) {
         err = "no CUDA/HIP device";
@@ -142,7 +148,7 @@ bool GpuExperts::run(int il, int e, const uint8_t* up, const uint8_t* down, size
     maya::ds4::gguf::iq::MvJob ju;
     ju.w = dev;
     ju.ld = p->up_rb;
-    ju.type = maya::ds4::gguf::iq::kIQ2_XXS;
+    ju.type = p->type;
     ju.k = p->n_embd;
     ju.n = p->n_ff_exp;
     ju.ncol = 1;
@@ -156,7 +162,7 @@ bool GpuExperts::run(int il, int e, const uint8_t* up, const uint8_t* down, size
     maya::ds4::gguf::iq::MvJob jd;
     jd.w = dev + up_bytes;
     jd.ld = p->dn_rb;
-    jd.type = maya::ds4::gguf::iq::kIQ2_XXS;
+    jd.type = p->type;
     jd.k = nf;
     jd.n = p->n_embd;
     jd.ncol = 1;
