@@ -61,6 +61,7 @@ struct GpuExperts::Impl {
         uint8_t* stage = nullptr;
         size_t stage_bytes = 0;
         uint8_t* stage8 = nullptr;      // kGrp experts' weights when they are not cached
+        void* hpin = nullptr;           // their pinned host staging (the DMA reads it)
         float* hout = nullptr;          // kGrp * n_embd: the batched down results, on the host
         std::unordered_map<int64_t, size_t> slots;
         float *dx = nullptr, *dup = nullptr, *ddn = nullptr;
@@ -109,6 +110,7 @@ bool GpuExperts::init(int n_embd, int n_ff_exp, double cache_gb, int type, std::
             err = "cudaMalloc(stage8) failed";
             return false;
         }
+        if (cudaHostAlloc(&d.hpin, (size_t) Impl::kGrp * blob, cudaHostAllocDefault) != cudaSuccess) d.hpin = nullptr;
         if (cudaMalloc(&d.dx, (size_t) n_embd * 4) != cudaSuccess ||
             cudaMalloc(&d.dxq, (size_t) n_embd) != cudaSuccess ||
             cudaMalloc(&d.dxd, (size_t) (n_embd / 32) * 4) != cudaSuccess ||
@@ -223,8 +225,13 @@ bool GpuExperts::run_group(int il, const Expert* g, int ng, const float* x, floa
                     return false;
             } else {
                 dev = d.stage8 + (size_t) j * p->blob;
-                if (cudaMemcpy(dev, e.up, e.up_bytes, cudaMemcpyHostToDevice) != cudaSuccess ||
-                    cudaMemcpy(dev + e.up_bytes, e.down, e.down_bytes, cudaMemcpyHostToDevice) != cudaSuccess)
+                if (d.hpin) {
+                    uint8_t* pin = (uint8_t*) d.hpin + (size_t) j * p->blob;
+                    std::memcpy(pin, e.up, e.up_bytes);
+                    std::memcpy(pin + e.up_bytes, e.down, e.down_bytes);
+                    if (cudaMemcpyAsync(dev, pin, need, cudaMemcpyHostToDevice, 0) != cudaSuccess) return false;
+                } else if (cudaMemcpy(dev, e.up, e.up_bytes, cudaMemcpyHostToDevice) != cudaSuccess ||
+                           cudaMemcpy(dev + e.up_bytes, e.down, e.down_bytes, cudaMemcpyHostToDevice) != cudaSuccess)
                     return false;
             }
             wup[j] = dev;
@@ -271,6 +278,27 @@ bool GpuExperts::run_group(int il, const Expert* g, int ng, const float* x, floa
     return true;
 }
 
+bool GpuExperts::pin(int il, int e, const uint8_t* up, const uint8_t* down, size_t up_bytes, size_t down_bytes) {
+    if (!p || !p->ok || p->devs.empty()) return false;
+    std::lock_guard<std::mutex> lock(p->mu);
+    const size_t di = (size_t) (((int64_t) il * 1315423911 + e) % (int64_t) p->devs.size());
+    Impl::Dev& d = p->devs[di];
+    const size_t need = up_bytes + down_bytes;
+    if (!d.cache || d.cache_used + need > d.cache_max) return false;
+    if (cudaSetDevice(d.id) != cudaSuccess) return false;
+    const size_t off = d.cache_used;
+    d.cache_used += need;
+    d.slots.emplace(((int64_t) il << 32) | (uint32_t) e, off);
+    if (d.hpin) {
+        std::memcpy(d.hpin, up, up_bytes);
+        std::memcpy((uint8_t*) d.hpin + up_bytes, down, down_bytes);
+        if (cudaMemcpy(d.cache + off, d.hpin, need, cudaMemcpyHostToDevice) != cudaSuccess) return false;
+    } else if (cudaMemcpy(d.cache + off, up, up_bytes, cudaMemcpyHostToDevice) != cudaSuccess ||
+               cudaMemcpy(d.cache + off + up_bytes, down, down_bytes, cudaMemcpyHostToDevice) != cudaSuccess)
+        return false;
+    return true;
+}
+
 void GpuExperts::close() {
     if (!p) return;
     for (auto& d : p->devs) {
@@ -278,6 +306,7 @@ void GpuExperts::close() {
         if (d.cache) cudaFree(d.cache);
         if (d.stage) cudaFree(d.stage);
         if (d.stage8) cudaFree(d.stage8);
+        if (d.hpin) cudaFreeHost(d.hpin);
         if (d.hout) free(d.hout);
         if (d.dx) cudaFree(d.dx);
         if (d.dxq) cudaFree(d.dxq);

@@ -239,6 +239,12 @@ struct Ergo {
     uint64_t cache_hits = 0, cache_misses = 0, cache_evicted = 0;
     uint64_t cache_epoch = 0;   // bumped for every layer's fetch: its slots are in use, not victims
     std::vector<int> direct_fd;   // per file: O_RDONLY|O_DIRECT (-1: none)
+    // The router's picks, [n_layer * n_expert] uint32 (--profile-out writes them, --expert-profile reads them back to
+    // pin the hottest experts in VRAM).
+    std::vector<uint32_t> prof;
+    std::vector<uint32_t> profile_in;
+    std::string prof_out;       // --profile-out (empty: not written)
+    std::string profile_path;   // --expert-profile (empty: none)
 
     static uint64_t ram_avail_bytes() {
 #if defined(__linux__)
@@ -251,6 +257,67 @@ struct Ergo {
 #else
         return 0;
 #endif
+    }
+
+    void profile_write() const {
+        if (prof_out.empty() || prof.empty()) return;
+        std::ofstream f(prof_out, std::ios::binary);
+        if (!f) {
+            std::fprintf(stderr, "%s: cannot write %s\n", kEngineName, prof_out.c_str());
+            return;
+        }
+        f.write(reinterpret_cast<const char*>(prof.data()), (std::streamsize) prof.size() * 4);
+        std::fprintf(stderr, "%s: profile written to %s\n", kEngineName, prof_out.c_str());
+    }
+
+    // --expert-profile: the router's counts, and the hottest experts pinned in the VRAM cache (--vram-cache-gb).
+    void profile_load_and_pin() {
+        if (profile_path.empty() || !gpu.on()) return;
+        std::ifstream f(profile_path, std::ios::binary);
+        if (!f) {
+            std::fprintf(stderr, "%s: cannot read %s\n", kEngineName, profile_path.c_str());
+            return;
+        }
+        std::vector<uint32_t> counts((size_t) n_layer * (size_t) n_expert, 0);
+        f.read(reinterpret_cast<char*>(counts.data()), (std::streamsize) counts.size() * 4);
+        if (!f) {
+            std::fprintf(stderr, "%s: %s is shorter than %zu entries\n", kEngineName, profile_path.c_str(),
+                         counts.size());
+            return;
+        }
+        uint64_t total = 0;
+        for (uint32_t c : counts) total += c;
+        if (total == 0) {
+            std::fprintf(stderr, "%s: the profile is empty\n", kEngineName);
+            return;
+        }
+        std::vector<uint32_t> order(counts.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = (uint32_t) i;
+        std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return counts[a] > counts[b]; });
+        int ue = 1, ub = 1, de = 1, db = 1;
+        maya::block_geometry(at("blk." + std::to_string(n_dense) + ".ffn_up_exps.weight").type, ue, ub);
+        maya::block_geometry(at("blk." + std::to_string(n_dense) + ".ffn_down_exps.weight").type, de, db);
+        const size_t upb = (size_t) (n_embd / ue) * (size_t) ub * (size_t) n_ff_exp;
+        const size_t dnb = (size_t) (n_ff_exp / de) * (size_t) db * (size_t) n_embd;
+        const size_t blob = upb + dnb;
+        const size_t budget = (size_t) (vram_gb * 1e9);
+        uint64_t pinned = 0, top = 0;
+        for (size_t i = 0; i < order.size(); ++i) {
+            if (!counts[order[i]]) break;
+            if (pinned + blob > budget) break;
+            const int il = (int) (order[i] / (uint32_t) n_expert);
+            const int e = (int) (order[i] % (uint32_t) n_expert);
+            const std::string b = "blk." + std::to_string(il) + ".";
+            const TensorRef& up = at(b + "ffn_up_exps.weight");
+            const TensorRef& down = at(b + "ffn_down_exps.weight");
+            if (gpu.pin(il, e, up.data + (size_t) e * upb, down.data + (size_t) e * dnb, upb, dnb)) {
+                pinned += blob;
+                top += counts[order[i]];
+            }
+        }
+        std::fprintf(stderr, "%s: profile: %llu experts pinned (%.1f GB), %.1f%% of %llu picks\n", kEngineName,
+                     (unsigned long long) (pinned / blob), (double) pinned / 1e9,
+                     100.0 * (double) top / (double) total, (unsigned long long) total);
     }
 
     void load(const std::string& first) {
@@ -330,6 +397,7 @@ struct Ergo {
         const auto* eosv = g.get("tokenizer.ggml.eos_token_id");
         eos = eosv ? (int) eosv->u : -1;
         n_vocab = (int) t.at("token_embd.weight").ne1;
+        prof.assign((size_t) n_layer * (size_t) n_expert, 0);
         // one pass over the routed experts, what --ssd-cache auto's cap is
         {
             const std::string b = "blk." + std::to_string(n_dense) + ".";
@@ -357,6 +425,7 @@ struct Ergo {
             std::fprintf(stderr, "%s: expert cache %.1f GB (%s%s), %zu experts a pass\n", kEngineName,
                          (double) cache_max / 1e9, cache_policy == 1 ? "lfu" : "lru",
                          cache_auto ? ", auto" : "", expert_bytes ? cache_max / (expert_bytes / (size_t) ((n_layer - n_dense) * n_expert)) : 0);
+        profile_load_and_pin();
         const auto* sw = g.get("ergo.attention.sliding_window_pattern");
         if (sw) {
             for (const auto& it : sw->items) swa.push_back(it.u != 0);
@@ -836,6 +905,8 @@ struct Ergo {
                 for (int e = 0; e < n_expert; ++e) idx[(size_t) e] = e;
                 std::partial_sort(idx.begin(), idx.begin() + n_used, idx.end(),
                                   [&](int a, int c) { return rw[(size_t) a] > rw[(size_t) c]; });
+                if (!prof.empty())
+                    for (int j = 0; j < n_used; ++j) ++prof[(size_t) il * n_expert + idx[(size_t) j]];
                 float wsum = 0;
                 for (int j = 0; j < n_used; ++j) wsum += rw[(size_t) idx[(size_t) j]];
                 if (w_norm && wsum > 0) for (int j = 0; j < n_used; ++j) rw[(size_t) idx[(size_t) j]] /= wsum;
@@ -1047,6 +1118,7 @@ struct Ergo {
                         if (w_norm && wsum > 0) w /= wsum;
                         sel[(size_t) t * n_used + j] = e;
                         wsel[(size_t) t * n_used + j] = w * w_scale;
+                        if (!prof.empty()) ++prof[(size_t) il * n_expert + e];
                     }
                 }
                 std::fill(moe.begin(), moe.end(), 0.f);
@@ -1413,7 +1485,7 @@ long long ms_between(const std::chrono::steady_clock::time_point& a,
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::string model, ids_s = "1", out;
+    std::string model, ids_s = "1", out, prof_out, profile_in;
     int n = 1, ctx = 2048, eos = -1;
     bool serve = false, batch = true, kv_f32 = false;
     int threads = 8;
@@ -1451,6 +1523,8 @@ int main(int argc, char** argv) {
                 ssd_policy = v == "lfu" ? 1 : 0;
             }
             else if (a == "--vram-cache-gb") vram_gb = std::max(0.0, std::stod(next()));
+            else if (a == "--profile-out") prof_out = next();
+            else if (a == "--expert-profile") profile_in = next();
             else throw std::runtime_error("unknown option " + a);
         }
         Ergo m;
@@ -1461,6 +1535,8 @@ int main(int argc, char** argv) {
         m.cache_auto = cache_gb < 0;
         m.cache_policy = ssd_policy;
         m.vram_gb = vram_gb;
+        m.prof_out = prof_out;
+        m.profile_path = profile_in;
         m.load(model);
         m.pool_start(threads);
         if (eos >= 0) m.eos = eos;
@@ -1480,6 +1556,7 @@ int main(int argc, char** argv) {
                 if (tok == m.eos) break;
                 m.forward_batch(std::vector<int>{tok}, (int) (ids.size() + i));
             }
+            m.profile_write();
             if (!out.empty()) {
                 std::ofstream f(out, std::ios::binary);
                 f.write(reinterpret_cast<const char*>(m.logits.data()), (std::streamsize) m.logits.size() * 4);
@@ -1545,6 +1622,7 @@ int main(int argc, char** argv) {
                         ms_between(t0, t1), ms_between(t1, t2), reason);
             std::fflush(stdout);
         }
+        m.profile_write();
     } catch (const std::exception& e) {
         std::fprintf(stderr, "%s: %s\n", kEngineName, e.what());
         return 1;

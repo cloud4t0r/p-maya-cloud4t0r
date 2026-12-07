@@ -7,12 +7,14 @@ namespace ergo {
 
 struct GpuExperts::Impl {};
 
-bool GpuExperts::init(int, int, double, std::string& err) {
+bool GpuExperts::init(int, int, double, int, std::string& err) {
     err = "built without a GPU backend";
     return false;
 }
 bool GpuExperts::on() const { return false; }
 bool GpuExperts::run(int, int, const uint8_t*, const uint8_t*, size_t, size_t, const float*, float*) { return false; }
+bool GpuExperts::run_group(int, const Expert*, int, const float*, float*) { return false; }
+bool GpuExperts::pin(int, int, const uint8_t*, const uint8_t*, size_t, size_t) { return false; }
 void GpuExperts::close() { delete p; p = nullptr; }
 
 }  // namespace ergo

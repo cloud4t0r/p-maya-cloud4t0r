@@ -25,6 +25,8 @@ public:
         size_t up_bytes = 0, down_bytes = 0;
     };
     bool run_group(int il, const Expert* g, int ng, const float* x, float* out);
+    /// --expert-profile: copy one expert into its device's VRAM cache (its share of --vram-cache-gb); false: no room.
+    bool pin(int il, int e, const uint8_t* up, const uint8_t* down, size_t up_bytes, size_t down_bytes);
     void close();
 
 private:
