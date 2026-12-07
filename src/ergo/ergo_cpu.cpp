@@ -1076,7 +1076,40 @@ struct Ergo {
                             by_e[sel[(size_t) t * n_used + j]].emplace_back(t, wsel[(size_t) t * n_used + j]);
                     for (auto& kvp : by_e) groups.push_back({kvp.first, std::move(kvp.second), {}});
                 }
-                if (T == 1 && !gpu.on() && !groups.empty()) {
+                // One token, the GPU on: the layer's 8 experts in two batched mv calls (up, down) on the devices,
+                // the activations between them kept there - no per-expert launch or round trip.
+                bool gpu_done = false;
+                if (T == 1 && gpu.on() && !groups.empty() && (int) groups.size() <= 8 &&
+                    up.type == down.type && (up.type == 16 || up.type == 19)) {
+                    std::vector<ergo::GpuExperts::Expert> refs(groups.size());
+                    for (size_t i = 0; i < groups.size(); ++i) {
+                        refs[i].e = groups[i].e;
+                        refs[i].up = up.data + (size_t) groups[i].e * n_ff_exp * up_rb;
+                        refs[i].down = down.data + (size_t) groups[i].e * E * dn_rb;
+                        refs[i].up_bytes = (size_t) n_ff_exp * up_rb;
+                        refs[i].down_bytes = (size_t) E * dn_rb;
+                    }
+                    std::vector<float> gout(groups.size() * (size_t) E);
+                    const int t0 = groups[0].ents[0].first;
+                    // warm the mapping before the driver's pageable copies: its own faulting of 4 KB pages, one at a
+                    // time, is what made the copies crawl
+                    for (size_t i = 0; i < refs.size(); ++i) {
+                        prefetch_range(refs[i].up, refs[i].up_bytes);
+                        prefetch_range(refs[i].down, refs[i].down_bytes);
+                    }
+                    if (gpu.run_group(il, refs.data(), (int) refs.size(), xnb.data() + (size_t) t0 * E, gout.data())) {
+                        gpu_done = true;
+                        for (size_t i = 0; i < groups.size(); ++i) {
+                            groups[i].d.assign((size_t) E, 0.f);
+                            std::memcpy(groups[i].d.data(), gout.data() + i * (size_t) E, (size_t) E * sizeof(float));
+                            rmsnorm(reinterpret_cast<const float*>(pn.data) + (size_t) groups[i].e * E,
+                                    groups[i].d.data(), E, eps);
+                        }
+                    }
+                }
+                if (gpu_done) {
+                    // (g.d holds each expert's output, normed; the CPU expert lane below is skipped)
+                } else if (T == 1 && !gpu.on() && !groups.empty()) {
                     ++cache_epoch;   // this layer's slots are in use: no victim among them
                     // One token: the 8 routed experts' rows are split across the pool (each expert is
                     // a GEMV of 8192x4096 / 4096x8192, and the CPU lane is otherwise 8 threads).

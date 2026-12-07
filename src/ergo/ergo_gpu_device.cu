@@ -8,6 +8,8 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -47,8 +49,10 @@ struct GpuExperts::Impl {
     int n_embd = 0, n_ff_exp = 0;
     int type = 16;                      // the experts' ggml type (16 IQ2_XXS, 19 IQ1_S)
     size_t up_rb = 0, dn_rb = 0;
+    size_t blob = 0;                    // one expert's up + down bytes
     std::mutex mu;
     bool ok = false;
+    static constexpr int kGrp = 8;      // a token's routed experts, one mv each
 
     struct Dev {
         int id = 0;
@@ -56,6 +60,8 @@ struct GpuExperts::Impl {
         uint8_t* cache = nullptr;
         uint8_t* stage = nullptr;
         size_t stage_bytes = 0;
+        uint8_t* stage8 = nullptr;      // kGrp experts' weights when they are not cached
+        float* hout = nullptr;          // kGrp * n_embd: the batched down results, on the host
         std::unordered_map<int64_t, size_t> slots;
         float *dx = nullptr, *dup = nullptr, *ddn = nullptr;
         int8_t *dxq = nullptr, *dhq = nullptr;
@@ -83,6 +89,7 @@ bool GpuExperts::init(int n_embd, int n_ff_exp, double cache_gb, int type, std::
     }
     count = std::min(count, 8);
     const size_t blob = (size_t) n_ff_exp * p->up_rb + (size_t) n_embd * p->dn_rb;
+    p->blob = blob;
     const size_t per_cache = cache_gb > 0 ? (size_t) (cache_gb * 1e9) / (size_t) count : 0;
     p->devs.resize((size_t) count);
     for (int i = 0; i < count; ++i) {
@@ -98,14 +105,23 @@ bool GpuExperts::init(int n_embd, int n_ff_exp, double cache_gb, int type, std::
             return false;
         }
         d.stage_bytes = blob;
+        if (cudaMalloc(&d.stage8, (size_t) Impl::kGrp * blob) != cudaSuccess) {
+            err = "cudaMalloc(stage8) failed";
+            return false;
+        }
         if (cudaMalloc(&d.dx, (size_t) n_embd * 4) != cudaSuccess ||
             cudaMalloc(&d.dxq, (size_t) n_embd) != cudaSuccess ||
             cudaMalloc(&d.dxd, (size_t) (n_embd / 32) * 4) != cudaSuccess ||
-            cudaMalloc(&d.dup, (size_t) n_ff_exp * 4) != cudaSuccess ||
-            cudaMalloc(&d.dhq, (size_t) n_ff_exp) != cudaSuccess ||
-            cudaMalloc(&d.dhd, (size_t) (n_ff_exp / 32) * 4) != cudaSuccess ||
-            cudaMalloc(&d.ddn, (size_t) n_embd * 4) != cudaSuccess) {
+            cudaMalloc(&d.dup, (size_t) Impl::kGrp * n_ff_exp * 4) != cudaSuccess ||
+            cudaMalloc(&d.dhq, (size_t) Impl::kGrp * n_ff_exp) != cudaSuccess ||
+            cudaMalloc(&d.dhd, (size_t) Impl::kGrp * (n_ff_exp / 32) * 4) != cudaSuccess ||
+            cudaMalloc(&d.ddn, (size_t) Impl::kGrp * n_embd * 4) != cudaSuccess) {
             err = "cudaMalloc(scratch) failed";
+            return false;
+        }
+        d.hout = (float*) malloc((size_t) Impl::kGrp * n_embd * sizeof(float));
+        if (d.hout == nullptr) {
+            err = "malloc(hout) failed";
             return false;
         }
     }
@@ -174,12 +190,95 @@ bool GpuExperts::run(int il, int e, const uint8_t* up, const uint8_t* down, size
     return true;
 }
 
+bool GpuExperts::run_group(int il, const Expert* g, int ng, const float* x, float* out) {
+    if (!p || !p->ok || p->devs.empty() || ng <= 0 || ng > Impl::kGrp) return false;
+    std::lock_guard<std::mutex> lock(p->mu);
+    for (size_t di = 0; di < p->devs.size(); ++di) {
+        int idx[Impl::kGrp];
+        int m = 0;
+        for (int i = 0; i < ng; ++i) {
+            const size_t dn = (size_t) (((int64_t) il * 1315423911 + g[i].e) % (int64_t) p->devs.size());
+            if (dn == di) idx[m++] = i;
+        }
+        if (m == 0) continue;
+        Impl::Dev& d = p->devs[di];
+        if (cudaSetDevice(d.id) != cudaSuccess) return false;
+        const uint8_t* wup[Impl::kGrp];
+        const uint8_t* wdn[Impl::kGrp];
+        for (int j = 0; j < m; ++j) {
+            const Expert& e = g[idx[j]];
+            const int64_t key = ((int64_t) il << 32) | (uint32_t) e.e;
+            const size_t need = e.up_bytes + e.down_bytes;
+            auto it = d.slots.find(key);
+            uint8_t* dev = nullptr;
+            if (it != d.slots.end()) {
+                dev = d.cache + it->second;
+            } else if (d.cache && d.cache_used + need <= d.cache_max) {
+                const size_t off = d.cache_used;
+                d.cache_used += need;
+                d.slots.emplace(key, off);
+                dev = d.cache + off;
+                if (cudaMemcpy(dev, e.up, e.up_bytes, cudaMemcpyHostToDevice) != cudaSuccess ||
+                    cudaMemcpy(dev + e.up_bytes, e.down, e.down_bytes, cudaMemcpyHostToDevice) != cudaSuccess)
+                    return false;
+            } else {
+                dev = d.stage8 + (size_t) j * p->blob;
+                if (cudaMemcpy(dev, e.up, e.up_bytes, cudaMemcpyHostToDevice) != cudaSuccess ||
+                    cudaMemcpy(dev + e.up_bytes, e.down, e.down_bytes, cudaMemcpyHostToDevice) != cudaSuccess)
+                    return false;
+            }
+            wup[j] = dev;
+            wdn[j] = dev + e.up_bytes;
+        }
+        if (cudaMemcpy(d.dx, x, (size_t) p->n_embd * 4, cudaMemcpyHostToDevice) != cudaSuccess) return false;
+        const int nb = p->n_embd / 32;
+        quant_q8_kernel<<<(nb + 255) / 256, 256>>>(d.dx, p->n_embd, d.dxq, d.dxd);
+        const int nf = p->n_ff_exp;
+        maya::ds4::gguf::iq::MvJob ju[Impl::kGrp];
+        for (int j = 0; j < m; ++j) {
+            ju[j].w = wup[j];
+            ju[j].ld = p->up_rb;
+            ju[j].type = p->type;
+            ju[j].k = p->n_embd;
+            ju[j].n = nf;
+            ju[j].ncol = 1;
+            ju[j].xq = d.dxq;
+            ju[j].xd = d.dxd;
+            ju[j].y = d.dup + (size_t) j * nf;
+        }
+        if (!maya::ds4::gguf::iq::mv(ju, m, 0)) return false;
+        relu2_kernel<<<(m * nf + 255) / 256, 256>>>(d.dup, m * nf);
+        quant_q8_kernel<<<((m * nf / 32) + 255) / 256, 256>>>(d.dup, m * nf, d.dhq, d.dhd);
+        maya::ds4::gguf::iq::MvJob jd[Impl::kGrp];
+        for (int j = 0; j < m; ++j) {
+            jd[j].w = wdn[j];
+            jd[j].ld = p->dn_rb;
+            jd[j].type = p->type;
+            jd[j].k = nf;
+            jd[j].n = p->n_embd;
+            jd[j].ncol = 1;
+            jd[j].xq = d.dhq + (size_t) j * nf;
+            jd[j].xd = d.dhd + (size_t) j * (nf / 32);
+            jd[j].y = d.ddn + (size_t) j * p->n_embd;
+        }
+        if (!maya::ds4::gguf::iq::mv(jd, m, 0)) return false;
+        if (cudaMemcpy(d.hout, d.ddn, (size_t) m * p->n_embd * 4, cudaMemcpyDeviceToHost) != cudaSuccess)
+            return false;
+        for (int j = 0; j < m; ++j)
+            std::memcpy(out + (size_t) idx[j] * p->n_embd, d.hout + (size_t) j * p->n_embd,
+                        (size_t) p->n_embd * sizeof(float));
+    }
+    return true;
+}
+
 void GpuExperts::close() {
     if (!p) return;
     for (auto& d : p->devs) {
         if (cudaSetDevice(d.id) != cudaSuccess) continue;
         if (d.cache) cudaFree(d.cache);
         if (d.stage) cudaFree(d.stage);
+        if (d.stage8) cudaFree(d.stage8);
+        if (d.hout) free(d.hout);
         if (d.dx) cudaFree(d.dx);
         if (d.dxq) cudaFree(d.dxq);
         if (d.dxd) cudaFree(d.dxd);
