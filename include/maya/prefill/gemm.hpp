@@ -52,6 +52,12 @@ private:
     void* workspace_ = nullptr;
     bool external_ = false;
     void* hipblaslt_state_ = nullptr;
+    /// `MAYA_HIP_PROMPT_F16`: gfx103x's dense prompt GEMMs FP16 in / FP16 out, widened in place (see gemm.cu).
+    bool prompt_f16_ = false;
+    /// The FP16 image of a BF16 activation for the above (grown to the chunk's T * K).
+    uint16_t* x16_ = nullptr;
+    int64_t x16_elems_ = 0;
+    bool prompt_f16_images(const uint16_t* X, int64_t T, int64_t K);
 };
 
 

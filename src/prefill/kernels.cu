@@ -1,5 +1,6 @@
 // src/prefill/kernels.cu - see include/maya/prefill/kernels.hpp.
 #include "maya/prefill/kernels.hpp"
+#include "maya/kernels/bf16_bits.hpp"
 #include "maya/kernels/mrope.hpp"
 #include "maya/kernels/router_top10.hpp"
 #include "maya/prefill/failure.hpp"
@@ -579,6 +580,25 @@ __global__ void to_bf16_kernel(const float* __restrict__ x, uint16_t* __restrict
     for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (int64_t) gridDim.x * blockDim.x)
         y[i] = bf(x[i]);
 }
+// MAYA_HIP_PROMPT_F16 (DS4_PROMPT_F16's scheme): float c overwrites halves 2c and 2c + 1, so a row is walked from its
+// end in blocks of 256 values - a block's halves read into registers, the block synced, then its floats written; they
+// only cover halves of blocks already read.
+__global__ void widen_rows_f16_kernel(float* y0, int n, size_t ldy) {
+    float* y = y0 + (size_t) blockIdx.x * ldy;
+    const uint16_t* h = (const uint16_t*) y;
+    const int nb = (n + 255) / 256;
+    for (int b = nb - 1; b >= 0; --b) {
+        const int c = b * 256 + (int) threadIdx.x;
+        const float v = c < n ? __half2float(__ushort_as_half(h[c])) : 0.0f;
+        __syncthreads();
+        if (c < n) y[c] = v;
+        __syncthreads();
+    }
+}
+__global__ void bf16_to_f16_kernel(const uint16_t* __restrict__ x, uint16_t* __restrict__ y, int64_t n) {
+    for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (int64_t) gridDim.x * blockDim.x)
+        y[i] = hf(maya::kernels::f32_from_bf16(x[i]));
+}
 
 }  // namespace
 
@@ -600,6 +620,16 @@ void round_f16(const float* x, float* y, int64_t n, void* stream) {
     if (n <= 0) return;
     round_f16_kernel<<<(unsigned) ((n + 255) / 256 < 4096 ? (n + 255) / 256 : 4096), 256, 0, (cudaStream_t) stream>>>(x, y, n);
     check("round_f16");
+}
+void widen_rows_f16(float* y, int n, size_t ldy, int rows, void* stream) {
+    if (rows <= 0 || n <= 0 || ldy == 0) return;
+    widen_rows_f16_kernel<<<(unsigned) rows, 256, 0, (cudaStream_t) stream>>>(y, n, ldy);
+    check("widen_rows_f16");
+}
+void bf16_to_f16(const uint16_t* x, uint16_t* y, int64_t n, void* stream) {
+    if (n <= 0) return;
+    bf16_to_f16_kernel<<<(unsigned) ((n + 255) / 256 < 4096 ? (n + 255) / 256 : 4096), 256, 0, (cudaStream_t) stream>>>(x, y, n);
+    check("bf16_to_f16");
 }
 void to_bf16(const float* x, uint16_t* y, int64_t n, void* stream) {
     if (n <= 0) return;

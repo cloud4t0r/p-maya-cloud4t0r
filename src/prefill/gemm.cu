@@ -1,5 +1,6 @@
 // src/prefill/gemm.cu - see include/maya/prefill/gemm.hpp.
 #include "maya/prefill/gemm.hpp"
+#include "maya/prefill/kernels.hpp"
 #include "maya/kernels/dequant_bf16.hpp"
 #include "maya/prefill/failure.hpp"
 
@@ -319,11 +320,62 @@ bool try_hipblaslt(void* opaque_state, maya::prefill::hipblaslt::InputType type,
 
 }  // namespace
 
+namespace {
+// MAYA_HIP_PROMPT_F16 (the older STRATA_HIP_PROMPT_F16): the prompt's dense GEMMs FP16 in and FP16 out on gfx103x
+// (RDNA 2), widened in place.  rocBLAS is tuned there only for FP16 out; FP16 in / FP32 out is a generic fallback whose
+// atomic Tensile kernel leaves part of a beta = 0 result unwritten (docs/AMD_MAYA.md, docs/SETTINGS.md).  Off by
+// default; gfx103x only.  Not bit-identical: each output is rounded to FP16 before it is widened.
+bool prompt_f16_for_device() {
+#if defined(__HIPCC__)
+    const char* v = std::getenv("MAYA_HIP_PROMPT_F16");
+    if (v == nullptr) v = std::getenv("STRATA_HIP_PROMPT_F16");
+    if (v != nullptr && (v[0] == '0' || v[0] == '\0')) return false;   // MAYA_HIP_PROMPT_F16=0: off
+    int dev = 0;
+    cudaDeviceProp prop{};
+    if (cudaGetDevice(&dev) != cudaSuccess || cudaGetDeviceProperties(&prop, dev) != cudaSuccess) return false;
+    const bool gfx103 = std::strncmp(prop.gcnArchName, "gfx103", 6) == 0;
+    if (v == nullptr && !gfx103) return false;   // the default: gfx103x only (an explicit 1 forces it anywhere)
+    static bool announced[64] = {};
+    if (dev >= 0 && dev < 64 && !announced[dev]) {
+        announced[dev] = true;
+        std::fprintf(stderr, "prefill gemm: CUDA%d (%s): the prompt's dense GEMMs FP16 in and out "
+                             "(MAYA_HIP_PROMPT_F16; 0 turns them off)\n", dev, prop.gcnArchName);
+    }
+    return true;
+#else
+    return false;
+#endif
+}
+}  // namespace
+
+bool Gemm::prompt_f16_images(const uint16_t* X, int64_t T, int64_t K) {
+#if defined(__HIPCC__)
+    const int64_t n = T * K;
+    if (n <= 0) return false;
+    if (x16_elems_ < n) {
+        if (x16_) cudaFree(x16_);
+        x16_ = nullptr;
+        x16_elems_ = 0;
+        if (cudaMalloc((void**) &x16_, (size_t) n * 2) != cudaSuccess) {
+            (void) cudaGetLastError();
+            return false;
+        }
+        x16_elems_ = n;
+    }
+    maya::prefill::bf16_to_f16(X, x16_, n, stream_);
+    return true;
+#else
+    (void) X, (void) T, (void) K;
+    return false;
+#endif
+}
+
 Gemm::~Gemm() {
 #if defined(__HIPCC__) && defined(MAYA_HIPBLASLT_AVAILABLE)
     delete static_cast<HipLtState*>(hipblaslt_state_);
 #endif
     if (handle_) cublasDestroy((cublasHandle_t) handle_);
+    if (x16_) cudaFree(x16_);
     if (!external_) {
         if (scratch_) cudaFree(scratch_);
         if (workspace_) cudaFree(workspace_);
@@ -346,6 +398,7 @@ bool Gemm::init_external(void* stream, uint16_t* scratch, int64_t scratch_elems,
 #if defined(__HIPCC__) && defined(MAYA_HIPBLASLT_AVAILABLE)
     hipblaslt_state_ = create_hipblaslt_state(workspace_, ws_bytes).release();
 #endif
+    prompt_f16_ = prompt_f16_for_device();
     return true;
 }
 
@@ -382,6 +435,7 @@ bool Gemm::init(void* stream, int64_t scratch_elems, std::string& err) {
         return false;
     }
     scratch_elems_ = scratch_elems;
+    prompt_f16_ = prompt_f16_for_device();
     return true;
 }
 
@@ -390,6 +444,26 @@ void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64
     if (T <= 0 || N <= 0) return;
     if (ldy <= 0) ldy = N;
     const float alpha = 1.0f;
+#if defined(__HIPCC__)
+    if (prompt_f16_ && beta == 0.0f && ldy >= N && prompt_f16_images(X, T, K)) {
+        const int64_t rows = scratch_elems_ > 0 ? scratch_elems_ / K : 0;
+        if (rows > 0) {
+            bool ok = true;
+            for (int64_t r0 = 0; r0 < N && ok; r0 += rows) {
+                const int64_t n = (N - r0 < rows) ? (N - r0) : rows;
+                maya::prefill::bf16_to_f16(W + r0 * K, scratch_, n * K, stream_);
+                const cublasStatus_t st =
+                    cublasGemmEx((cublasHandle_t) handle_, CUBLAS_OP_T, CUBLAS_OP_N, (int) n, (int) T, (int) K, &alpha,
+                                 scratch_, CUDA_R_16F, (int) K, x16_, CUDA_R_16F, (int) K, &beta, Y + r0,
+                                 CUDA_R_16F, (int) (2 * ldy), CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP);
+                if (st != CUBLAS_STATUS_SUCCESS) ok = false;
+                else maya::prefill::widen_rows_f16(Y + r0, (int) n, (size_t) ldy, (int) T, stream_);
+            }
+            if (ok) return;
+            std::fprintf(stderr, "prefill gemm: the FP16-out BF16 GEMM failed; the FP32 path\n");
+        }
+    }
+#endif
 #if defined(__HIPCC__) && defined(MAYA_HIPBLASLT_AVAILABLE)
     if (try_hipblaslt(hipblaslt_state_, maya::prefill::hipblaslt::InputType::bf16, X, W, Y, T, N, K, ldy,
                       beta, stream_)) {
@@ -408,6 +482,21 @@ void Gemm::f16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_
     if (T <= 0 || N <= 0) return;
     if (ldy <= 0) ldy = N;
     const float alpha = 1.0f;
+#if defined(__HIPCC__)
+    if (prompt_f16_ && beta == 0.0f && ldy >= N) {
+        // The FP16 result goes at the start of each FP32 row (ldc = 2 * ldy halves: the same 4-byte row stride), then
+        // widen_rows_f16 widens it in place - no extra buffer (DS4_PROMPT_F16's scheme).
+        const cublasStatus_t st = cublasGemmEx((cublasHandle_t) handle_, CUBLAS_OP_T, CUBLAS_OP_N, (int) N, (int) T,
+                                               (int) K, &alpha, W, CUDA_R_16F, (int) K, X, CUDA_R_16F, (int) K, &beta,
+                                               Y, CUDA_R_16F, (int) (2 * ldy), CUBLAS_COMPUTE_32F,
+                                               CUBLAS_GEMM_DEFAULT_TENSOR_OP);
+        if (st == CUBLAS_STATUS_SUCCESS) {
+            maya::prefill::widen_rows_f16(Y, (int) N, (size_t) ldy, (int) T, stream_);
+            return;
+        }
+        std::fprintf(stderr, "prefill gemm: the FP16-out GEMM failed (status %d); the FP32 path\n", (int) st);
+    }
+#endif
 #if defined(__HIPCC__) && defined(MAYA_HIPBLASLT_AVAILABLE)
     if (try_hipblaslt(hipblaslt_state_, maya::prefill::hipblaslt::InputType::f16, X, W, Y, T, N, K, ldy,
                       beta, stream_)) {

@@ -7,6 +7,7 @@
 
 #include "maya/kernels/kv_stream.hpp"
 
+#include <cstddef>
 #include <cstdint>
 
 namespace maya::prefill {
@@ -87,6 +88,12 @@ void to_f16(const float* x, uint16_t* y, int64_t n, void* stream);
 void to_bf16(const float* x, uint16_t* y, int64_t n, void* stream);
 /// y = fp32(fp16(x)): what an FP16 store of x would read back (the FP16 indexer-key experiment)
 void round_f16(const float* x, float* y, int64_t n, void* stream);
+/// The FP16-out prompt GEMMs' widening (RDNA 2, `MAYA_HIP_PROMPT_F16`): each row's first `n` halves - a GEMM's FP16
+/// result, written at the start of the FP32 row, `ldy` floats apart - widened to `n` floats in place, walked from the
+/// row's end so no half is overwritten before it is read.
+void widen_rows_f16(float* y, int n, size_t ldy, int rows, void* stream);
+/// bf16 bits -> fp16 bits, n elements (the `MAYA_HIP_PROMPT_F16` image of a BF16 weight or activation).
+void bf16_to_f16(const uint16_t* x, uint16_t* y, int64_t n, void* stream);
 /// Expert blob -> FP16 (Q2_0 values are exact in FP16).
 void blob_dequant_f16(const uint8_t* blob, uint16_t* gu16, uint16_t* down16, void* stream);
 

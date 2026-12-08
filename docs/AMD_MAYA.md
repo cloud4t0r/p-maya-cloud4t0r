@@ -55,6 +55,11 @@ the router non-finite values (`SETTINGS.md`, `MAYA_GLM_PREFILL_SUB`; measured on
 beside it is unaffected). The 64-token sub-batch takes the non-atomic kernel and is exact; it is the solution hipBLAS
 picks, not the shapes, that goes wrong.
 
+The native Qwen3.8 pack's prompt GEMMs (`src/prefill/gemm.cu`) take the same hazard: on `gfx103x` they run FP16 in /
+FP16 out and widen the result in place, as `MAYA_DS4_PROMPT_F16` does for DeepSeek (not bit-identical: each output is
+rounded to FP16 first). This is the default there; `MAYA_HIP_PROMPT_F16=0` (the older `STRATA_HIP_PROMPT_F16`) turns it
+off, and `1` forces it on another architecture. The cards other than `gfx103x` keep the FP32-out GEMMs.
+
 Configs are named `maya-<quant>-hip.json` and
 select the AMD device through `HIP_VISIBLE_DEVICES`.
 
