@@ -16,7 +16,9 @@
 #if defined(SYCL_LANGUAGE_VERSION)  // tests/qwen4moe/sycl/test_steer_dev_sycl.cpp: the SYCL twins
 #    include "sycl/q4s_ctx.cpp"
 #    include "sycl/q4s_attn.cpp"
+#    include "sycl/q4s_dec_mm.cpp"
 #    include "sycl/q4s_decode.cpp"
+#    include "sycl/q4s_decode_fast.cpp"
 #    include "sycl/q4s_elem.cpp"
 #    include "sycl/q4s_gdn.cpp"
 #    include "sycl/q4s_gemm.cpp"
@@ -30,8 +32,10 @@
 #    include "sycl/q4s_ple.cpp"
 #    include "sycl/q4s_qsa.cpp"
 #    include "sycl/q4s_selftest.cpp"
+#    include "sycl/q4s_fitq.cpp"
+#    include "sycl/q4s_k2_dec.cpp"
 #    include "sycl/q4s_backend.cpp"
-#else
+#elif !defined(Q4T_LINKED_LAUNCHERS)
 #    include "gpu/q4g_ctx.cu"  // first: it defines the probe kernel of q4_gpu.h
 #    include "gpu/q4g_attn.cu"
 #    include "gpu/q4g_attn_fast.cu"
@@ -58,7 +62,12 @@
 #    include "gpu/q4g_qsa.cu"
 #    include "gpu/q4g_selftest.cu"
 #    include "gpu/q4g_pfil.cu"
+#    include "gpu/q4g_fitq.cu"
 #    include "gpu/q4g_backend.cu"
+#else
+#    include "q4_dev_forward.h"
+#    include "gpu/q4g_ctx.h"
+#    include "gpu/q4k_fb.h"
 #endif
 
 #include "q4_model.h"

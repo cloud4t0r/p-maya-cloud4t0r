@@ -90,6 +90,51 @@ uint64_t free_memory(const sycl::device & d, uint64_t total) {
     return total;
 }
 
+// Compute units in the same granularity as NVIDIA SMs / AMD CUs: on Intel GPUs, max_compute_units reports
+// individual EUs/XVEs (e.g. 160 XVEs on Arc B580 = 20 Xe-cores x 8, 512 EUs on Arc A770 = 32 Xe-cores x 16).
+// Normalizing to Xe-cores (subslices) makes the >80-unit scaling threshold uniform across CUDA, HIP, and SYCL
+// so Arc B580 (20 Xe-cores) and Arc A770 (32 Xe-cores) stay untouched under MAYA_Q4_GPU_SCALE=auto.
+int compute_units(const sycl::device & d, const std::string & arch, int & out_raw) {
+    const int raw = (int) d.get_info<sycl::info::device::max_compute_units>();
+    out_raw       = raw;
+    if (!d.is_gpu()) {
+        return raw;
+    }
+#if defined(SYCL_EXT_INTEL_DEVICE_INFO) && SYCL_EXT_INTEL_DEVICE_INFO >= 2
+    if (d.has(sycl::aspect::ext_intel_gpu_eu_count_per_subslice)) {
+        try {
+            const uint32_t per = d.get_info<sycl::ext::intel::info::device::gpu_eu_count_per_subslice>();
+            if (per > 0 && raw >= (int) per) {
+                return raw / (int) per;
+            }
+        } catch (const sycl::exception &) {
+        }
+    }
+    if (d.has(sycl::aspect::ext_intel_gpu_slices) && d.has(sycl::aspect::ext_intel_gpu_subslices_per_slice)) {
+        try {
+            const uint32_t slices = d.get_info<sycl::ext::intel::info::device::gpu_slices>();
+            const uint32_t subs   = d.get_info<sycl::ext::intel::info::device::gpu_subslices_per_slice>();
+            if (slices > 0 && subs > 0) {
+                return (int) (slices * subs);
+            }
+        } catch (const sycl::exception &) {
+        }
+    }
+#endif
+    // Fallback when Intel subslice queries are absent: Xe1/Alchemist/MTL have 16 EUs/Xe-core; Xe2+/Xe3/PVC have 8.
+    try {
+        if (d.get_info<sycl::info::device::vendor_id>() == 0x8086u) {
+            const int per =
+                (arch.rfind("acm_", 0) == 0 || arch.rfind("dg2_", 0) == 0 || arch.rfind("mtl_", 0) == 0) ? 16 : 8;
+            if (raw >= per) {
+                return raw / per;
+            }
+        }
+    } catch (const sycl::exception &) {
+    }
+    return raw;
+}
+
 // host memory is device memory: a CPU device, or an integrated GPU (Level Zero reports its "integrated" flag through
 // host_unified_memory, which SYCL 2020 keeps as a deprecated query with no replacement)
 bool integrated(const sycl::device & d) {
@@ -132,7 +177,9 @@ struct q4s_ops_base::impl {
     };
 #endif
 
-    static constexpr size_t k_bounce = (size_t) 8 << 20;  // the staging buffer of copy_peer without peer access
+    static constexpr size_t k_bounce   = (size_t) 8 << 20;  // staging buffer of copy_peer without peer access
+    static constexpr size_t k_h2d_ring = (size_t) 8 << 20;  // async pinned ring for pageable H2D copies
+    static constexpr size_t k_d2h_buf  = (size_t) 8 << 20;  // pinned staging buffer for pageable D2H copies
 
     std::unique_ptr<sycl::context> ctx;
     std::vector<dev_ctx>           devs;
@@ -148,6 +195,10 @@ struct q4s_ops_base::impl {
     std::vector<uint8_t>           peer;  // [src * n + dst]: src's queue may write dst's memory (peer access on)
     bool                           stage_all = false;
     void *                         bounce    = nullptr;  // host USM, k_bounce bytes, made at the first staged copy
+    uint8_t *                      h2d_ring  = nullptr;  // host USM ring for async pageable H2D
+    size_t                         h2d_pos   = 0;
+    uint8_t *                      d2h_buf   = nullptr;  // host USM buffer for pageable D2H
+    std::vector<std::pair<uintptr_t, uintptr_t>> usm_ranges;  // sorted/tracked USM allocations to avoid driver queries
     std::shared_ptr<async_errors>  async     = std::make_shared<async_errors>();
 
     ~impl() {
@@ -155,10 +206,12 @@ struct q4s_ops_base::impl {
         rec_graph.reset();
         graphs.clear();
 #endif
-        if (bounce != nullptr && ctx) {
-            try {
-                sycl::free(bounce, *ctx);
-            } catch (...) {
+        for (void * p : {bounce, (void *) h2d_ring, (void *) d2h_buf}) {
+            if (p != nullptr && ctx) {
+                try {
+                    sycl::free(p, *ctx);
+                } catch (...) {
+                }
             }
         }
     }
@@ -194,8 +247,32 @@ struct q4s_ops_base::impl {
         return evs[(size_t) ev];
     }
 
+    void track_usm(void * p, size_t n) {
+        const uintptr_t a = reinterpret_cast<uintptr_t>(p);
+        usm_ranges.emplace_back(a, a + n);
+    }
+
+    void untrack_usm(void * p) {
+        const uintptr_t a = reinterpret_cast<uintptr_t>(p);
+        for (size_t i = 0; i < usm_ranges.size(); ++i) {
+            if (usm_ranges[i].first == a) {
+                usm_ranges[i] = usm_ranges.back();
+                usm_ranges.pop_back();
+                return;
+            }
+        }
+    }
+
     // memory that is not USM of this context: pageable host memory (a copy into or out of it is synchronous)
-    bool pageable(const void * p) const { return sycl::get_pointer_type(p, *ctx) == sycl::usm::alloc::unknown; }
+    bool pageable(const void * p) const {
+        const uintptr_t a = reinterpret_cast<uintptr_t>(p);
+        for (const auto & r : usm_ranges) {
+            if (a >= r.first && a < r.second) {
+                return false;
+            }
+        }
+        return sycl::get_pointer_type(p, *ctx) == sycl::usm::alloc::unknown;
+    }
 
     // copy_peer copies from src into dst's memory on src's queue: peer access is on, or both are CPU devices (their
     // device memory is host memory)
@@ -280,7 +357,8 @@ void q4s_ops_base::impl::init(const std::vector<sycl::device> & chosen) {
         di.name          = d.d.get_info<sycl::info::device::name>();
         di.arch          = arch_name(d.d);
         di.warp          = Q4_SYCL_SG;
-        di.n_cu          = (int) d.d.get_info<sycl::info::device::max_compute_units>();
+        int raw_units    = 0;
+        di.n_cu          = compute_units(d.d, di.arch, raw_units);
         di.mem_total     = d.d.get_info<sycl::info::device::global_mem_size>();
         di.mem_free      = free_memory(d.d, di.mem_total);
         di.max_alloc     = d.d.get_info<sycl::info::device::max_mem_alloc_size>();
@@ -294,6 +372,22 @@ void q4s_ops_base::impl::init(const std::vector<sycl::device> & chosen) {
         di.graphs = false;
 #endif
         di.lds_max       = d.d.get_info<sycl::info::device::local_mem_size>();
+        di.smem_per_sm   = di.lds_max;
+        di.smem_optin    = di.lds_max;
+        di.l2_bytes      = d.d.get_info<sycl::info::device::global_mem_cache_size>();
+        {
+            q4_gpu_caps c{};
+            c.hw_n_cu        = di.n_cu;
+            c.n_cu           = di.n_cu;
+            c.hw_n_sub_units = (raw_units > di.n_cu) ? raw_units : 0;
+            c.warp           = di.warp;
+            c.smem_per_block = (size_t) di.lds_max;
+            c.smem_per_sm    = (size_t) di.smem_per_sm;
+            c.smem_optin     = (size_t) di.smem_optin;
+            c.l2_bytes       = (size_t) di.l2_bytes;
+            c.llc_bytes      = (size_t) di.l2_bytes;
+            di.caps          = q4_gpu_caps_finalize(c);
+        }
 
         // the probe: the device must run sub-groups of Q4_SYCL_SG of consecutive work-items
         const std::vector<size_t> sgs = d.d.get_info<sycl::info::device::sub_group_sizes>();
@@ -456,6 +550,7 @@ void * q4s_ops_base::alloc(int dev, size_t bytes, q4_mem kind) {
                  (kind == q4_mem::device ? "device" : kind == q4_mem::host_pinned ? "pinned" : "mapped") +
                  " memory on device " + std::to_string(dev) + " (" + p_->devs[(size_t) dev].info.name + ")");
     }
+    p_->track_usm(p, n);
     return p;
 }
 
@@ -465,6 +560,7 @@ void q4s_ops_base::release(int dev, void * p, q4_mem kind) {
         return;
     }
     p_->check_dev(dev);
+    p_->untrack_usm(p);
     // sycl::free does not wait for queued work that still uses p (cudaFree and hipFree do): every queue first, since
     // host memory serves every device and a peer copy on another device's queue writes into this one's memory. The
     // memory is freed even when a wait reports an error.
@@ -499,8 +595,53 @@ void q4s_ops_base::copy(const q4_launch & l, void * dst, const void * src, size_
     }
     sycl::queue & q = p_->q(l);
     try {
+        const bool dst_pg = p_->pageable(dst);
+        const bool src_pg = p_->pageable(src);
+#if defined(SYCL_EXT_ONEAPI_GRAPH)
+        const bool recording = (bool) p_->rec_graph;
+#else
+        const bool recording = false;
+#endif
+        if (!recording && src_pg && !dst_pg && n <= (size_t) (2u << 20)) {
+            // Stage pageable H2D through a persistent pinned host USM ring so the caller may reuse `src` immediately
+            // without a full GPU queue flush on every small upload (table updates, CPU-lane row uploads, step records).
+            if (p_->h2d_ring == nullptr) {
+                p_->h2d_ring = static_cast<uint8_t *>(sycl::malloc_host(impl::k_h2d_ring, *p_->ctx));
+            }
+            if (p_->h2d_ring != nullptr) {
+                const size_t na = (n + 255u) & ~(size_t) 255u;
+                if (p_->h2d_pos + na > impl::k_h2d_ring) {
+                    for (impl::dev_ctx & dc : p_->devs) {
+                        for (auto & qx : dc.q) {
+                            if (qx) {
+                                qx->wait_and_throw();
+                            }
+                        }
+                    }
+                    p_->h2d_pos = 0;
+                }
+                uint8_t * slot = p_->h2d_ring + p_->h2d_pos;
+                p_->h2d_pos += na;
+                std::memcpy(slot, src, n);
+                q.memcpy(dst, slot, n);
+                p_->check_async();
+                return;
+            }
+        }
+        if (!recording && !src_pg && dst_pg && n <= impl::k_d2h_buf) {
+            // Stage pageable D2H through a persistent pinned host USM buffer to avoid per-copy driver page pinning.
+            if (p_->d2h_buf == nullptr) {
+                p_->d2h_buf = static_cast<uint8_t *>(sycl::malloc_host(impl::k_d2h_buf, *p_->ctx));
+            }
+            if (p_->d2h_buf != nullptr) {
+                q.memcpy(p_->d2h_buf, src, n).wait_and_throw();
+                std::memcpy(dst, p_->d2h_buf, n);
+                p_->check_async();
+                return;
+            }
+        }
         sycl::event e = q.memcpy(dst, src, n);  // wait_and_throw is not a const member
-        if (p_->pageable(dst) || p_->pageable(src)) {
+        if (dst_pg || src_pg) {
             // q4_dev.h: the source may be reused, and the destination read, as soon as the call returns (the SYCL
             // runtime copies pageable memory asynchronously in both directions)
             e.wait_and_throw();
