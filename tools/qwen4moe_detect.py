@@ -60,9 +60,11 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Iterator, NamedTuple, NoReturn
 
 ARCH = "qwen4exp"
+ARCH_QWEN3NEXT = "qwen3next"             # Qwen3-Coder-Next (plain: no hc, PLE, QSA indexer or MTP)
 QWEN38_TRUNK_LAYERS = 48                 # Qwen3.8-Flash-Next (a Qwen3.8 file with its MTP block says block_count 49)
 
 TRUNK_PROBE = "blk.0.hc_attn_norm.weight"          # the first trunk layer (what llama.cpp probes for an MTP-only file)
+QWEN3NEXT_TRUNK_PROBE = "blk.0.attn_norm.weight"   # qwen3next's first trunk layer (no hyper-connections)
 MOE_PROBE = "blk.0.ffn_gate_inp.weight"            # the router of the first layer: absent in a dense file
 PLE_TABLE_TENSOR = "per_layer_token_embd.weight"   # alone in its file: a PLE table
 
@@ -675,7 +677,8 @@ class Detection:
         facts = self.facts()
         facts = f" ({facts})" if facts else ""
         if self.kind == QWEN4MOE:
-            return f"{self.name}: Qwen4 MoE{facts} - the qwen4moe engine; {self.reason}"
+            name = "Qwen3-Coder-Next" if self.arch == ARCH_QWEN3NEXT else "Qwen4 MoE"
+            return f"{self.name}: {name}{facts} - the qwen4moe engine; {self.reason}"
         if self.kind == QWEN38:
             return f"{self.name}: Qwen3.8{facts} - Maya's Qwen3.8 engine; {self.reason}"
         if self.kind == DENSE:
@@ -805,6 +808,40 @@ def detect_fitq(path: str | os.PathLike) -> Detection:
     return det
 
 
+def _detect_qwen3next(det: Detection, h: GGUFHeader, p: str) -> Detection:
+    """A plain Qwen3-Coder-Next file (architecture qwen3next): the qwen4moe engine runs it."""
+    a = ARCH_QWEN3NEXT
+    model = GGUFModel(p, h)
+    det.files, det.missing, det.problems = list(model.paths), list(model.missing), list(model.problems)
+    det.block_count = h.int_value(f"{a}.block_count")
+    det.nextn = h.int_value(f"{a}.nextn_predict_layers") or 0
+    det.n_expert = h.int_value(f"{a}.expert_count")
+    det.pre = h.str_value("tokenizer.ggml.pre")
+    if det.block_count is None or det.block_count <= 0:
+        det.reason = f"{a}.block_count is missing or not a positive integer"
+        return det
+    if det.nextn < 0 or det.nextn > det.block_count:
+        det.reason = f"{a}.nextn_predict_layers is {det.nextn}, block_count {det.block_count}"
+        return det
+    det.n_layer = det.block_count - det.nextn
+    tensors = model.tensors
+    det.has_mtp = (f"blk.{det.n_layer}.nextn.eh_proj.weight" in tensors) if det.nextn else False
+    if model.complete and QWEN3NEXT_TRUNK_PROBE not in tensors:
+        det.kind = NOT_A_MODEL
+        det.reason = f"{a} tensors without the first trunk layer ({QWEN3NEXT_TRUNK_PROBE})"
+        return det
+    if det.n_expert is None or det.n_expert == 0:
+        det.kind = DENSE
+        det.reason = "a dense qwen3next model (no experts): Maya runs the MoE models only"
+        return det
+    det.kind = QWEN4MOE
+    det.family = FAMILY[QWEN4MOE]
+    det.reason = "the plain qwen3next architecture (no hc, PLE, QSA indexer or MTP)"
+    if det.missing:
+        det.reason += "; parts missing, so the tensors were not checked"
+    return det
+
+
 def detect(path: str | os.PathLike, all_signals: bool = False) -> Detection:
     """What the GGUF `path` is (one file, or a split model's first part) and which engine runs it, from its header;
     a FITQ model (a .fitq file, or its folder) by detect_fitq.  Never raises for a bad file: it is INVALID, with the
@@ -833,6 +870,8 @@ def detect(path: str | os.PathLike, all_signals: bool = False) -> Detection:
         det.reason = (f"part {split_no + 1}" + (f" of {count}" if count else "") + " of a split model, read with its "
                       f"first part ({os.path.basename(det.first_part) if det.first_part else 'its -00001- file'})")
         return det
+    if arch == ARCH_QWEN3NEXT:
+        return _detect_qwen3next(det, h, p)
     if arch != ARCH:
         det.kind = OTHER
         det.reason = (f"architecture {arch!r}, not {ARCH}: not decided here" if arch else

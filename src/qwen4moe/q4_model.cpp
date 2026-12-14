@@ -1102,6 +1102,7 @@ const char * family_name(family f) {
     switch (f) {
         case family::qwen4: return "qwen4";
         case family::qwen38: return "qwen3.8";
+        case family::qwen3next: return "qwen3next";
         default: return "unknown";
     }
 }
