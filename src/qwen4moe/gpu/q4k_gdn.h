@@ -65,6 +65,11 @@
 // the work-group size of every GDN launch (rule R4: the launchers launch exactly NT threads)
 #define Q4K_GDN_NT 256
 
+// the key head a value head reads: h % Hk (qwen4exp), or h / (Hv / Hk) for a plain qwen3next file
+Q4_HD int q4k_gdn_kh(const q4a_gdn & a, int h) {
+    return a.kh_div ? h / (a.Hv / a.Hk) : h % a.Hk;
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // group-local memory of each kernel (q4_lds_take rounds each piece up to 16 bytes)
 
@@ -192,8 +197,15 @@ Q4_DEV void q4k_gdn_prep(const q4_item & it, unsigned char * lds, const q4a_gdn 
     // beta and g of value head hb
     const int hb = it.bx() * NT + it.tid();
     if (hb < a.Hv) {
-        const float bl = a.b[(size_t) t * (size_t) a.ld_b + (size_t) hb];
-        const float al = a.al[(size_t) t * (size_t) a.ld_al + (size_t) hb];
+        const int   gper = a.Hv / a.Hk;
+        int         bi = hb, ai = hb;
+        if (a.ba_grouped) {
+            const int g = hb / gper, i = hb % gper;
+            bi = g * 2 * gper + i;
+            ai = bi + gper;
+        }
+        const float bl = a.b[(size_t) t * (size_t) a.ld_b + (size_t) bi];
+        const float al = a.al[(size_t) t * (size_t) a.ld_al + (size_t) ai];
         a.beta[(size_t) t * (size_t) a.Hv + (size_t) hb] = q4x_sigmoid(bl);
         const float sp                                   = q4x_softplus(al + a.dt[hb]);
         a.g[(size_t) t * (size_t) a.Hv + (size_t) hb]    = sp * a.a[hb];
@@ -244,7 +256,7 @@ Q4_DEV void q4k_gdn_scan(const q4_item & it, unsigned char * lds, const q4a_gdn 
     const int row = r0 + g;
     const int h   = r0 / S;
     const int j   = row - h * S;
-    const int kh  = h % a.Hk;
+    const int kh  = q4k_gdn_kh(a, h);
     const int l   = q4_lane16(it);
     const int kd  = q4a_gdn_kd(a);
     const int vd  = q4a_gdn_vd(a);
@@ -395,7 +407,7 @@ Q4_DEV void q4k_gdn_out(const q4_item & it, unsigned char * lds, const q4a_gdn &
         const int e1 = s * lr + lr < S ? s * lr + lr : S;
         for (int e = s * lr; e < e1; ++e) {
             const float nw = (x[e] * scale) * a.norm_w[e];
-            y[e]           = nw * q4x_sigmoid(z[e]);
+            y[e]           = nw * (a.gate_silu ? q4x_silu(z[e]) : q4x_sigmoid(z[e]));
         }
     }
 }
@@ -420,7 +432,7 @@ Q4_DEV void q4k_gdn_wy_mat(const q4_item & it, unsigned char * lds, const q4a_gd
     const int Cc  = q4_min(C, T - t0);
     const int S   = a.S;
     const int Hv  = a.Hv;
-    const int kh  = h % a.Hk;
+    const int kh  = q4k_gdn_kh(a, h);
     const int kd  = q4a_gdn_kd(a);
     const int cd  = q4a_gdn_cd(a);
     const int tid = it.tid();
@@ -566,7 +578,7 @@ Q4_DEV void q4k_gdn_wy_state(const q4_item & it, unsigned char * lds, const q4a_
     const int row = r0 + g;
     const int h   = r0 / S;
     const int j   = row - h * S;
-    const int kh  = h % a.Hk;
+    const int kh  = q4k_gdn_kh(a, h);
     const int l   = q4_lane16(it);
     const int kd  = q4a_gdn_kd(a);
     const int vd  = q4a_gdn_vd(a);

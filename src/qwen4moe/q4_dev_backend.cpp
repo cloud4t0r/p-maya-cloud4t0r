@@ -353,7 +353,7 @@ class dev_backend final : public q4::backend {
         if (const char * e = std::getenv("MAYA_Q4_GPU_FAST")) {
             fast = (uint32_t) std::strtoul(e, nullptr, 0);
         }
-        fast_mask_ = opt.repeatable ? 0u : fast;
+        fast_mask_ = (opt.repeatable || hp.plain()) ? 0u : fast;
         prefill_   = opt.prefill;
         if (const char * e = std::getenv("MAYA_Q4_GPU_PREFILL")) {
             prefill_ = std::atoi(e);

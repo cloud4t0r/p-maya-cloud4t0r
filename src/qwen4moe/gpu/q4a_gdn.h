@@ -61,6 +61,9 @@ struct q4a_gdn {
     float * y;   int32_t ld_y;  // [T][ld_y]: the gated norm (gdn_out)
     float * wy;             // the WY scratch (gdn_wy): q4a_gdn_wy_floats(Hv, S, T_cap) floats
     uint64_t wy_floats;     // its size
+    int32_t  gate_silu;     // 0: y = nw * sigmoid(z) (qwen4exp), 1: y = nw * silu(z) (qwen3next)
+    int32_t  kh_div;        // 0: value head h reads key head h % Hk, 1: h / (Hv / Hk) (qwen3next)
+    int32_t  ba_grouped;    // 0: ba rows [beta Hv | alpha Hv], 1: grouped by key head (qwen3next)
 };
 
 // ---------------------------------------------------------------------------------------------------------------

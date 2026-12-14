@@ -537,9 +537,13 @@ struct runner {
         g.ld_qkv    = (int32_t) ldq;
         g.z         = B(B_QKVZ) + d.cd;
         g.ld_z      = (int32_t) ldq;
+        const bool plain = hp.plain();
+        g.gate_silu   = plain ? 1 : 0;
+        g.kh_div      = plain ? 1 : 0;
+        g.ba_grouped  = plain ? 1 : 0;
         g.b         = B(B_BA);
         g.ld_b      = (int32_t) ldb;
-        g.al        = B(B_BA) + d.Hv;
+        g.al        = plain ? B(B_BA) : B(B_BA) + d.Hv;
         g.ld_al     = (int32_t) ldb;
         g.conv_w    = L.conv1d.data;
         g.dt        = L.dt.data;
@@ -554,8 +558,12 @@ struct runner {
         g.ld_y      = (int32_t) d.vd;
         g.wy        = nullptr;
         g.wy_floats = 0;
-        if (!q4_dev_gdn_step_t1(*f.ops, f.L, g)) {
-            if (!q4_dev_gdn_conv_prep(*f.ops, f.L, g)) {
+        if (!plain && q4_dev_gdn_step_t1(*f.ops, f.L, g)) {
+            // the fast T = 1 body ran
+        } else {
+            if (!plain && q4_dev_gdn_conv_prep(*f.ops, f.L, g)) {
+                // the fast conv + prep ran
+            } else {
                 f.ops->gdn_conv(f.L, g);
                 f.ops->gdn_prep(f.L, g);
             }
@@ -1184,8 +1192,27 @@ struct runner {
         if (f.cell_pos != nullptr) {
             cell_pos();
         }
+        if (hp.plain()) {
+            // plain residual stream (qwen3next): norm, mixer, add, norm, MoE, add
+            for (uint32_t il = l0; il < l1; ++il) {
+                const q4w_layer & L = V.layers[il];
+                norm(B(B_RES), d.E, B(B_CUR), d.E, T, d.E, L.hc_attn_norm, 1);
+                const bool comb = L.recr ? gdn((int) il, L, false) : attn((int) il, L, false, false);
+                if (comb) {
+                    throw error("GPU backend: a plain layer's mixer fused the residual unexpectedly");
+                }
+                elem(q4_elem_add, B(B_RES), d.D, B(B_BLK), d.E, B(B_RES), d.D, T, d.E);
+                norm(B(B_RES), d.E, B(B_CUR), d.E, T, d.E, L.hc_ffn_norm, 1);
+                bool       did_next_norm = false;
+                const bool moe_comb      = moe((int) il, L, false, nullptr, &did_next_norm);
+                if (moe_comb || did_next_norm) {
+                    throw error("GPU backend: a plain layer's MoE fused the residual unexpectedly");
+                }
+                elem(q4_elem_add, B(B_RES), d.D, B(B_BLK), d.E, B(B_RES), d.D, T, d.E);
+            }
+        }
         bool pre_normed = false;
-        for (uint32_t il = l0; il < l1; ++il) {
+        for (uint32_t il = hp.plain() ? l1 : l0; il < l1; ++il) {
             const q4w_layer & L = V.layers[il];
             for (size_t k = 0; k < f.tap_layers.size(); ++k) {
                 if (f.tap_layers[k] == (int32_t) il) {
@@ -1276,8 +1303,12 @@ struct runner {
         if (st.n_out > 0) {  // the out rows are the last n_out inputs (q4_dev_backend.cpp asks for no others)
             const int64_t r0     = T - st.n_out;
             float * const hc_dst = (f.skip_head_mm && f.head_cur != nullptr) ? f.head_cur : B(B_CUR);
-            hc_mix(B(B_RES) + r0 * d.D, st.n_out, V.head_norm, V.head_down, V.head_up, q4_wdesc{}, q4_wdesc{}, 0,
-                   hc_dst, nullptr);
+            if (hp.plain()) {
+                norm(B(B_RES) + r0 * d.D, d.E, hc_dst, d.E, st.n_out, d.E, V.head_norm, 1);
+            } else {
+                hc_mix(B(B_RES) + r0 * d.D, st.n_out, V.head_norm, V.head_down, V.head_up, q4_wdesc{}, q4_wdesc{}, 0,
+                       hc_dst, nullptr);
+            }
             if (!f.skip_head_mm) {
                 if (f.split_head) {
                     const bool    do_greedy = f.greedy_head && f.head_arg_dev != nullptr && st.n_out <= 8;
