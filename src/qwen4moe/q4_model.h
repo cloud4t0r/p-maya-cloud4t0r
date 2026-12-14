@@ -25,9 +25,10 @@
 namespace q4 {
 
 enum class family {
-    qwen4,    // tokenizer.ggml.pre == "qwen4": Qwen4 (Qwen4MoeForCausalLM / ForConditionalGeneration)
-    qwen38,   // tokenizer.ggml.pre == "qwen35": Qwen3.8-Flash-Next (same architecture, older tokenizer and template)
-    unknown,  // another qwen4exp file: run it, but say so
+    qwen4,      // tokenizer.ggml.pre == "qwen4": Qwen4 (Qwen4MoeForCausalLM / ForConditionalGeneration)
+    qwen38,     // tokenizer.ggml.pre == "qwen35": Qwen3.8-Flash-Next (same architecture, older tokenizer and template)
+    qwen3next,  // architecture "qwen3next": Qwen3-Coder-Next (plain: no hc, PLE, QSA indexer or MTP)
+    unknown,    // another qwen4exp file: run it, but say so
 };
 
 const char * family_name(family f);
@@ -115,6 +116,7 @@ struct hparams {
     std::vector<uint8_t> is_ple;   // per layer
 
     // derived
+    bool     plain() const { return fam == family::qwen3next; }   // no hc, PLE, QSA indexer or MTP
     uint32_t hc_dim() const { return hc_mult * n_embd; }
     uint32_t n_embd_q(uint32_t il) const { return head_dim * n_head[il]; }  // the query part; wq has 2x (q | gate)
     uint32_t n_embd_kv(uint32_t il) const { return head_dim * n_head_kv[il]; }

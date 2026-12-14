@@ -167,13 +167,15 @@ void read_hparams(const gguf_model_file & f, const std::string & path, hparams &
     if (!f.get("general.architecture", hp.arch)) {
         throw error(path + ": the file has no general.architecture key, so it is not a model GGUF");
     }
-    if (hp.arch != "qwen4exp") {
-        throw error(path + ": maya-qwen4moe runs Qwen4 MoE models (GGUF architecture \"qwen4exp\"), this file is \"" +
-                    hp.arch + "\"");
+    if (hp.arch != "qwen4exp" && hp.arch != "qwen3next") {
+        throw error(path + ": maya-qwen4moe runs Qwen4 MoE models (GGUF architecture \"qwen4exp\") and plain "
+                           "Qwen3-Coder-Next (\"qwen3next\"), this file is \"" + hp.arch + "\"");
     }
     f.get("general.name", hp.name);
     f.get("tokenizer.ggml.pre", hp.tokenizer_pre);
-    hp.fam = hp.tokenizer_pre == "qwen4" ? family::qwen4 : hp.tokenizer_pre == "qwen35" ? family::qwen38 : family::unknown;
+    hp.fam = hp.arch == "qwen3next" ? family::qwen3next
+             : hp.tokenizer_pre == "qwen4" ? family::qwen4
+             : hp.tokenizer_pre == "qwen35" ? family::qwen38 : family::unknown;
 
     const std::string a = hp.arch + ".";
     auto key = [&](const char * k) { return a + k; };
@@ -302,7 +304,11 @@ void read_hparams(const gguf_model_file & f, const std::string & path, hparams &
     {
         std::vector<uint32_t> sec;
         if (!f.get_key_or_arr(key("rope.dimension_sections"), sec, 4)) {
-            throw error(path + ": missing key " + key("rope.dimension_sections"));
+            if (!hp.plain()) {
+                throw error(path + ": missing key " + key("rope.dimension_sections"));
+            }
+            sec.assign(4, 0);   // a plain RoPE: every pair reads the token position
+            sec[0] = hp.n_rot / 2;
         }
         for (int i = 0; i < 4; ++i) {
             hp.rope_sections[i] = (int32_t) sec[i];
@@ -310,7 +316,7 @@ void read_hparams(const gguf_model_file & f, const std::string & path, hparams &
     }
     f.get(key("rope.freq_base"), hp.rope_freq_base);
     {
-        std::string st = "linear";
+        std::string st = hp.plain() ? "none" : "linear";
         f.get(key("rope.scaling.type"), st);
         if (st == "none") {
             hp.rope_scale_type = rope_scaling::none;
@@ -349,38 +355,51 @@ void read_hparams(const gguf_model_file & f, const std::string & path, hparams &
         throw error(path + fmt(": %u value heads do not divide into %u key heads", hp.ssm_dt_rank, hp.ssm_n_group));
     }
 
-    // hyper-connections
-    need(key("hyper_connection.count"), hp.hc_mult);
-    if (hp.hc_mult <= 1) {
-        throw error(path + fmt(": hyper_connection.count must be greater than one, got %u", hp.hc_mult));
+    // hyper-connections (a plain qwen3next model has none: one residual stream, its RMSNorm is applied directly)
+    if (hp.plain()) {
+        hp.hc_mult     = 1;
+        hp.hc_low_rank = 0;
+    } else {
+        need(key("hyper_connection.count"), hp.hc_mult);
+        if (hp.hc_mult <= 1) {
+            throw error(path + fmt(": hyper_connection.count must be greater than one, got %u", hp.hc_mult));
+        }
+        need_nonzero(key("hyper_connection.low_rank"), hp.hc_low_rank);
     }
-    need_nonzero(key("hyper_connection.low_rank"), hp.hc_low_rank);
 
-    // QSA indexer
-    need_nonzero(key("attention.indexer.head_count"), hp.indexer_n_head);
-    need_nonzero(key("attention.indexer.key_length"), hp.indexer_head_size);
-    need_nonzero(key("attention.indexer.top_k"), hp.indexer_top_k);
-    if (!f.get_key_or_arr(key("attention.compress_ratios"), hp.compress_ratios, L)) {
+    // QSA indexer: absent on a plain qwen3next model (every full-attention layer is dense causal attention)
+    if (hp.plain()) {
+        hp.indexer_n_head    = 0;
+        hp.indexer_head_size = 0;
+        hp.indexer_top_k     = 0;
         hp.compress_ratios.assign(L, 0);
-    }
-    hp.kpool = 0;
-    for (uint32_t il = 0; il < L; ++il) {
-        const uint32_t r = hp.compress_ratios[il];
-        if (r == 0) {
-            continue;
+        hp.kpool             = 0;
+    } else {
+        need_nonzero(key("attention.indexer.head_count"), hp.indexer_n_head);
+        need_nonzero(key("attention.indexer.key_length"), hp.indexer_head_size);
+        need_nonzero(key("attention.indexer.top_k"), hp.indexer_top_k);
+        if (!f.get_key_or_arr(key("attention.compress_ratios"), hp.compress_ratios, L)) {
+            hp.compress_ratios.assign(L, 0);
         }
-        if (hp.kpool != 0 && r != hp.kpool) {
-            throw error(path + fmt(": QSA layers must share one compress ratio, got %u and %u", hp.kpool, r));
+        hp.kpool = 0;
+        for (uint32_t il = 0; il < L; ++il) {
+            const uint32_t r = hp.compress_ratios[il];
+            if (r == 0) {
+                continue;
+            }
+            if (hp.kpool != 0 && r != hp.kpool) {
+                throw error(path + fmt(": QSA layers must share one compress ratio, got %u and %u", hp.kpool, r));
+            }
+            hp.kpool = r;
         }
-        hp.kpool = r;
-    }
-    if (hp.kpool == 1 || (hp.kpool > 0 && hp.indexer_top_k % hp.kpool != 0)) {
-        throw error(path + fmt(": QSA needs a compress ratio above 1 that divides the top-k budget, got %u and %u",
-                               hp.kpool, hp.indexer_top_k));
-    }
-    if (hp.kpool > 0 && hp.indexer_head_size < hp.n_rot) {
-        throw error(path + fmt(": the indexer key length %u is shorter than the rotary width %u", hp.indexer_head_size,
-                               hp.n_rot));
+        if (hp.kpool == 1 || (hp.kpool > 0 && hp.indexer_top_k % hp.kpool != 0)) {
+            throw error(path + fmt(": QSA needs a compress ratio above 1 that divides the top-k budget, got %u and %u",
+                                   hp.kpool, hp.indexer_top_k));
+        }
+        if (hp.kpool > 0 && hp.indexer_head_size < hp.n_rot) {
+            throw error(path + fmt(": the indexer key length %u is shorter than the rotary width %u",
+                                   hp.indexer_head_size, hp.n_rot));
+        }
     }
 
     // layer kinds: linear attention everywhere except every full_attention_interval-th trunk layer
@@ -636,14 +655,20 @@ void load_block(binder & b, const hparams & hp, uint32_t il, bool required, laye
         }
     };
 
-    lt.hc_attn_norm = b.get(wname(blk(il, "hc_attn_norm")), {E, hc}, required, true);
-    lt.hc_attn_up   = b.get(wname(blk(il, "hc_attn_up")), {hc_lr, hc_dim}, required);
-    merged_or_split("hc_attn_down_inject", "hc_attn_down", "hc_attn_inject", hc_dim, hc_lr, hc, lt.hc_attn_down_inject,
-                    lt.hc_attn_down, lt.hc_attn_inject);
-    lt.hc_ffn_norm = b.get(wname(blk(il, "hc_ffn_norm")), {E, hc}, required, true);
-    lt.hc_ffn_up   = b.get(wname(blk(il, "hc_ffn_up")), {hc_lr, hc_dim}, required);
-    merged_or_split("hc_ffn_down_inject", "hc_ffn_down", "hc_ffn_inject", hc_dim, hc_lr, hc, lt.hc_ffn_down_inject,
-                    lt.hc_ffn_down, lt.hc_ffn_inject);
+    if (hp.plain()) {
+        // one residual stream: the plain RMSNorm weights (shape [E]) stand in for the hc mixers' norms
+        lt.hc_attn_norm = b.get(wname(blk(il, "attn_norm")), {E, 1}, required);
+        lt.hc_ffn_norm  = b.get(wname(blk(il, "post_attention_norm")), {E, 1}, required);
+    } else {
+        lt.hc_attn_norm = b.get(wname(blk(il, "hc_attn_norm")), {E, hc}, required, true);
+        lt.hc_attn_up   = b.get(wname(blk(il, "hc_attn_up")), {hc_lr, hc_dim}, required);
+        merged_or_split("hc_attn_down_inject", "hc_attn_down", "hc_attn_inject", hc_dim, hc_lr, hc, lt.hc_attn_down_inject,
+                        lt.hc_attn_down, lt.hc_attn_inject);
+        lt.hc_ffn_norm = b.get(wname(blk(il, "hc_ffn_norm")), {E, hc}, required, true);
+        lt.hc_ffn_up   = b.get(wname(blk(il, "hc_ffn_up")), {hc_lr, hc_dim}, required);
+        merged_or_split("hc_ffn_down_inject", "hc_ffn_down", "hc_ffn_inject", hc_dim, hc_lr, hc, lt.hc_ffn_down_inject,
+                        lt.hc_ffn_down, lt.hc_ffn_inject);
+    }
 
     if (!hp.is_recr[il]) {
         // create_tensor_qkv: a fused attn_qkv (and its bias), else attn_q, attn_k, attn_v and their optional biases
@@ -667,18 +692,24 @@ void load_block(binder & b, const hparams & hp, uint32_t il, bool required, laye
         lt.wo          = b.get(wname(blk(il, "attn_output")), {nq, E}, required);
         lt.attn_q_norm = b.get(wname(blk(il, "attn_q_norm")), {hd}, required);
         lt.attn_k_norm = b.get(wname(blk(il, "attn_k_norm")), {hd}, required);
-        lt.idx_q_proj  = b.get(wname(blk(il, "indexer.q_proj")), {E, (int64_t) hp.indexer_n_head * idx_dim}, required);
-        lt.idx_k_proj  = b.get(wname(blk(il, "indexer.k_proj")), {E, idx_dim}, required);
-        lt.idx_q_norm  = b.get(wname(blk(il, "indexer.q_norm")), {idx_dim}, required);
-        lt.idx_k_norm  = b.get(wname(blk(il, "indexer.k_norm")), {idx_dim}, required);
+        if (!hp.plain()) {
+            lt.idx_q_proj = b.get(wname(blk(il, "indexer.q_proj")), {E, (int64_t) hp.indexer_n_head * idx_dim}, required);
+            lt.idx_k_proj = b.get(wname(blk(il, "indexer.k_proj")), {E, idx_dim}, required);
+            lt.idx_q_norm = b.get(wname(blk(il, "indexer.q_norm")), {idx_dim}, required);
+            lt.idx_k_norm = b.get(wname(blk(il, "indexer.k_norm")), {idx_dim}, required);
+        }
     } else {
         merged_or_split("attn_qkv_gate", "attn_qkv", "attn_gate", E, conv_dim, value_dim, lt.wqkv_gate, lt.wqkv_lin,
                         lt.wgate_lin);
         lt.ssm_conv1d = b.get(wname(blk(il, "ssm_conv1d")), {hp.ssm_d_conv, conv_dim}, required);
         lt.ssm_dt     = b.get(blk(il, "ssm_dt.bias"), {n_v_heads}, required);
         lt.ssm_a      = b.get(blk(il, "ssm_a"), {n_v_heads}, required);
-        merged_or_split("ssm_beta_alpha", "ssm_beta", "ssm_alpha", E, n_v_heads, n_v_heads, lt.ssm_beta_alpha,
-                        lt.ssm_beta, lt.ssm_alpha);
+        if (hp.plain()) {
+            lt.ssm_beta_alpha = b.get(wname(blk(il, "ssm_ba")), {E, 2 * n_v_heads}, required);
+        } else {
+            merged_or_split("ssm_beta_alpha", "ssm_beta", "ssm_alpha", E, n_v_heads, n_v_heads, lt.ssm_beta_alpha,
+                            lt.ssm_beta, lt.ssm_alpha);
+        }
         lt.ssm_norm = b.get(wname(blk(il, "ssm_norm")), {hp.ssm_d_state}, required);
         lt.ssm_out  = b.get(wname(blk(il, "ssm_out")), {value_dim, E}, required);
     }
@@ -763,10 +794,14 @@ void load_trunk(binder & b, const gguf_model_file & f, const std::string & path,
     const int64_t hc_lr  = hp.hc_low_rank;
 
     load_embd_output(b, f, path, hp, w.tok_embd, w.output, w.output_tied);
-    // there is no output_norm: the final hyper-connection mixer carries it
-    w.hc_head_norm = b.get("output_hc_norm.weight", {E, hc}, trunk, true);
-    w.hc_head_down = b.get("output_hc_down.weight", {hc_dim, hc_lr}, trunk);
-    w.hc_head_up   = b.get("output_hc_up.weight", {hc_lr, hc_dim}, trunk);
+    if (hp.plain()) {
+        w.hc_head_norm = b.get("output_norm.weight", {E, 1}, trunk, true);
+    } else {
+        // there is no output_norm: the final hyper-connection mixer carries it
+        w.hc_head_norm = b.get("output_hc_norm.weight", {E, hc}, trunk, true);
+        w.hc_head_down = b.get("output_hc_down.weight", {hc_dim, hc_lr}, trunk);
+        w.hc_head_up   = b.get("output_hc_up.weight", {hc_lr, hc_dim}, trunk);
+    }
 
     if (hp.has_ple()) {
         const int64_t       rows = ple_rows_needed(hp);

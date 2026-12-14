@@ -476,6 +476,9 @@ struct ref_engine::impl {
     void ple_rows(const block_mem & mem, const ubatch & ub, std::vector<int32_t> & idx) const;
     void head(const float * res_rows, int64_t n_out, const vecf & w_norm, const wmat & w_down, const wmat & w_up,
               const wmat & w_out, int il, float * logits);
+    // plain residual (qwen3next): RMSNorm with its weight, and a plain residual add
+    void plain_norm(const float * res, int64_t T, const vecf & w_norm, float * out, const char * name, int il);
+    void plain_add(float * res, const float * blk, int64_t T, const char * name, int il) const;
 
     void trunk_ubatch(seq_state & st, const ubatch & ub, float * logits, vecf * h_rows, bool cvec, bool ablate);
     void mtp_ubatch(seq_state & st, const ubatch & ub, const float * h_in, float * logits, float * h_out);
@@ -1022,6 +1025,29 @@ void ref_engine::impl::hc_combine(float * res, const float * blk, const float * 
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// plain residual (qwen3next): the same RMSNorm llama.cpp's build_norm does, with its per-channel weight
+
+void ref_engine::impl::plain_norm(const float * res, int64_t T, const vecf & w_norm, float * out, const char * name,
+                                  int il) {
+    tp.parallel_for(T, [&](int64_t b, int64_t e) {
+        for (int64_t t = b; t < e; ++t) {
+            rms_norm_row(res + t * n_embd, out + t * n_embd, n_embd, eps);
+            for (int64_t i = 0; i < n_embd; ++i) {
+                out[t * n_embd + i] = out[t * n_embd + i] * w_norm[i];
+            }
+        }
+    }, 1);
+    dump(name, il, out, n_embd, T);
+}
+
+void ref_engine::impl::plain_add(float * res, const float * blk, int64_t T, const char * name, int il) const {
+    for (int64_t i = 0; i < T * n_embd; ++i) {
+        res[i] = res[i] + blk[i];
+    }
+    dump(name, il, res, n_embd, T);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // PLE n-gram hash embedding (llm_graph_input_qwen4exp_ple::set_input, llama_kv_cache::get_prev_tokens, build_ple)
 
 void ref_engine::impl::ple_rows(const block_mem & mem, const ubatch & ub, std::vector<int32_t> & idx) const {
@@ -1196,10 +1222,23 @@ void ref_engine::impl::gdn_layer(int il, gdn_state & g, const float * cur, int64
         vecf ba((size_t) (T * 2 * Hv));
         matmul(L.ba, cur, n_embd, T, ba.data(), 2 * Hv);
         dump("beta_alpha", il, ba.data(), 2 * Hv, T);
-        for (int64_t t = 0; t < T; ++t) {
-            for (int64_t h = 0; h < Hv; ++h) {
-                beta[t * Hv + h]  = ba[t * 2 * Hv + h];
-                alpha[t * Hv + h] = ba[t * 2 * Hv + Hv + h];
+        if (hp.plain()) {
+            // qwen3next: rows grouped by key head, num_v/num_k betas then as many alphas per group
+            const int64_t per = Hv / Hk;
+            for (int64_t t = 0; t < T; ++t) {
+                for (int64_t g = 0; g < Hk; ++g) {
+                    for (int64_t i = 0; i < per; ++i) {
+                        beta[t * Hv + g * per + i]  = ba[t * 2 * Hv + g * 2 * per + i];
+                        alpha[t * Hv + g * per + i] = ba[t * 2 * Hv + g * 2 * per + per + i];
+                    }
+                }
+            }
+        } else {
+            for (int64_t t = 0; t < T; ++t) {
+                for (int64_t h = 0; h < Hv; ++h) {
+                    beta[t * Hv + h]  = ba[t * 2 * Hv + h];
+                    alpha[t * Hv + h] = ba[t * 2 * Hv + Hv + h];
+                }
             }
         }
     } else {
@@ -1299,7 +1338,7 @@ void ref_engine::impl::gdn_layer(int il, gdn_state & g, const float * cur, int64
         vecf delta((size_t) S);
         for (int64_t h = h0; h < h1; ++h) {
             float *       M  = g.ssm.data() + h * S * S;
-            const int64_t kh = h % Hk;
+            const int64_t kh = hp.plain() ? h / (Hv / Hk) : h % Hk;
             for (int64_t t = 0; t < T; ++t) {
                 const float * qt = q.data() + t * kd + kh * S;
                 const float * kt = k.data() + t * kd + kh * S;
@@ -1330,7 +1369,7 @@ void ref_engine::impl::gdn_layer(int il, gdn_state & g, const float * cur, int64
     dump("attn_output", il, o.data(), S, Hv, T, 1);
     dump("new_state", il, g.ssm.data(), S, S, Hv, 1);
 
-    // gated RMSNorm per head with a sigmoid output gate (build_norm_gated)
+    // gated RMSNorm per head: Qwen3Next multiplies by SiLU(z); Qwen4Exp by sigmoid(z) (build_norm_gated)
     vecf nrm((size_t) (T * vd));
     for (int64_t r = 0; r < T * Hv; ++r) {
         rms_norm_row(o.data() + r * S, nrm.data() + r * S, S, eps);
@@ -1340,7 +1379,8 @@ void ref_engine::impl::gdn_layer(int il, gdn_state & g, const float * cur, int64
     for (int64_t r = 0; r < T * Hv; ++r) {
         for (int64_t i = 0; i < S; ++i) {
             const float nw = nrm[r * S + i] * L.ssm_norm[i];
-            fo[r * S + i]  = nw * op_sigmoid(z[r * S + i]);
+            const float g  = hp.plain() ? op_silu(z[r * S + i]) : op_sigmoid(z[r * S + i]);
+            fo[r * S + i]  = nw * g;
         }
     }
     dump("final_output", il, fo.data(), vd, T);
@@ -1996,7 +2036,11 @@ void ref_engine::impl::ffn_layer(int il, const ubatch & ub, const float * cur, i
 void ref_engine::impl::head(const float * res_rows, int64_t n_out, const vecf & w_norm, const wmat & w_down,
                             const wmat & w_up, const wmat & w_out, int il, float * logits) {
     vecf mixed((size_t) (n_out * n_embd));
-    hc_mix(res_rows, n_out, w_norm, w_down, w_up, wmat{}, wmat{}, il, "result_norm", -1, mixed.data(), nullptr);
+    if (hp.plain()) {
+        plain_norm(res_rows, n_out, w_norm, mixed.data(), "result_norm", -1);
+    } else {
+        hc_mix(res_rows, n_out, w_norm, w_down, w_up, wmat{}, wmat{}, il, "result_norm", -1, mixed.data(), nullptr);
+    }
     matmul(w_out, mixed.data(), n_embd, n_out, logits, n_vocab);
     dump("result_output", -1, logits, n_vocab, n_out);
 }
@@ -2104,8 +2148,12 @@ void ref_engine::impl::trunk_ubatch(seq_state & st, const ubatch & ub, float * l
         }
         {
             cpu::prof::scope pf(cpu::prof::f_hc_mix);
-            hc_mix(res.data(), T, L.hc_attn_norm, L.hc_attn_down, L.hc_attn_up, L.hc_attn_inj, L.hc_attn_di, (int) il,
-                   "hc_mixed", (int) il, cur.data(), inject.data());
+            if (hp.plain()) {
+                plain_norm(res.data(), T, L.hc_attn_norm, cur.data(), "attn_norm", (int) il);
+            } else {
+                hc_mix(res.data(), T, L.hc_attn_norm, L.hc_attn_down, L.hc_attn_up, L.hc_attn_inj, L.hc_attn_di, (int) il,
+                       "hc_mixed", (int) il, cur.data(), inject.data());
+            }
         }
         if (L.recr) {
             cpu::prof::scope pf(cpu::prof::f_gdn);
@@ -2121,15 +2169,23 @@ void ref_engine::impl::trunk_ubatch(seq_state & st, const ubatch & ub, float * l
         }
         {
             cpu::prof::scope pf(cpu::prof::f_hc_combine);
-            hc_combine(res.data(), blk.data(), inject.data(), T, (int) il, "hc_combine");
+            if (hp.plain()) {
+                plain_add(res.data(), blk.data(), T, "attn_residual", (int) il);
+            } else {
+                hc_combine(res.data(), blk.data(), inject.data(), T, (int) il, "hc_combine");
+            }
         }
         if (cap_res) {
             cap_mean(res.data());  // the residual the FFN mixer reads
         }
         {
             cpu::prof::scope pf(cpu::prof::f_hc_mix);
-            hc_mix(res.data(), T, L.hc_ffn_norm, L.hc_ffn_down, L.hc_ffn_up, L.hc_ffn_inj, L.hc_ffn_di, (int) il,
-                   "hc_mixed", (int) il, cur.data(), inject.data());
+            if (hp.plain()) {
+                plain_norm(res.data(), T, L.hc_ffn_norm, cur.data(), "attn_post_norm", (int) il);
+            } else {
+                hc_mix(res.data(), T, L.hc_ffn_norm, L.hc_ffn_down, L.hc_ffn_up, L.hc_ffn_inj, L.hc_ffn_di, (int) il,
+                       "hc_mixed", (int) il, cur.data(), inject.data());
+            }
         }
         {
             cpu::prof::scope pf(cpu::prof::f_moe);
@@ -2142,7 +2198,11 @@ void ref_engine::impl::trunk_ubatch(seq_state & st, const ubatch & ub, float * l
         }
         {
             cpu::prof::scope pf(cpu::prof::f_hc_combine);
-            hc_combine(res.data(), blk.data(), inject.data(), T, (int) il, "l_last");
+            if (hp.plain()) {
+                plain_add(res.data(), blk.data(), T, "post_moe", (int) il);
+            } else {
+                hc_combine(res.data(), blk.data(), inject.data(), T, (int) il, "l_last");
+            }
         }
         if (do_cvec) {
             steer_rows(steer[0], il, res.data(), T, hc_dim);  // after the FFN write, on every stream

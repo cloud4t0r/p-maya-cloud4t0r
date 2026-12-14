@@ -1264,9 +1264,9 @@ int run(int argc, char ** argv) {
         if (!f->get("general.architecture", arch)) {
             return fail(a.model + " is not a model GGUF (no general.architecture)", 2);
         }
-        if (arch != "qwen4exp") {
-            return fail(a.model + " is not a Qwen4 MoE model: its architecture is \"" + arch +
-                        "\", maya-qwen4moe runs \"qwen4exp\"", 2);
+        if (arch != "qwen4exp" && arch != "qwen3next") {
+            return fail(a.model + " is not a Qwen4 MoE / Qwen3-Coder-Next model: its architecture is \"" + arch +
+                        "\", maya-qwen4moe runs \"qwen4exp\" and \"qwen3next\"", 2);
         }
         f->get(arch + ".expert_count", experts);
         if (experts == 0) {
@@ -1280,12 +1280,16 @@ int run(int argc, char ** argv) {
         f->get(arch + ".block_count", blocks);
         f->get(arch + ".nextn_predict_layers", nextn);
         const uint32_t         trunk = blocks - std::min(blocks, nextn);
-        const q4::qwen4_signal sig   = q4::qwen4_decide(pre, tmpl, trunk);
-        if (sig == q4::qwen4_signal::none) {
-            return fail(a.model + " is Qwen3.8-Flash-Next, not Qwen4 (" + q4::qwen4_signal_text(sig, trunk) +
-                        "): it runs on Maya's engine for it, not on maya-qwen4moe", 2);
+        if (arch == "qwen3next") {
+            say("maya-qwen4moe: " + a.model + " is qwen3next (Qwen3-Coder-Next)");
+        } else {
+            const q4::qwen4_signal sig = q4::qwen4_decide(pre, tmpl, trunk);
+            if (sig == q4::qwen4_signal::none) {
+                return fail(a.model + " is Qwen3.8-Flash-Next, not Qwen4 (" + q4::qwen4_signal_text(sig, trunk) +
+                            "): it runs on Maya's engine for it, not on maya-qwen4moe", 2);
+            }
+            say("maya-qwen4moe: " + a.model + " is Qwen4, " + q4::qwen4_signal_text(sig, trunk));
         }
-        say("maya-qwen4moe: " + a.model + " is Qwen4, " + q4::qwen4_signal_text(sig, trunk));
     } catch (const std::exception & e) {
         return fail(e.what(), 1);
     }
