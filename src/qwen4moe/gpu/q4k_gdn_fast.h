@@ -32,6 +32,20 @@ Q4_DEV float q4g_fast_softplus(float x) { return q4x_softplus(x); }
 Q4_DEV float q4g_fast_expf(float x) { return q4x_expf(x); }
 #endif
 
+// qwen3next's GDN layout: beta/alpha rows grouped by key head (q4a_gdn::ba_grouped), and silu(z) output gate
+Q4_DEV int q4g_fast_ba_index(const q4a_gdn & a, int h, bool alpha) {
+    if (!a.ba_grouped) {
+        return h;
+    }
+    const int per = a.Hv / a.Hk;
+    const int g   = h / per;
+    const int i   = h % per;
+    return g * 2 * per + i + (alpha ? per : 0);
+}
+Q4_DEV float q4g_fast_gate(const q4a_gdn & a, float z) {
+    return a.gate_silu ? q4g_fast_silu(z) : q4g_fast_sigmoid(z);
+}
+
 constexpr int q4k_gdn_fast_nt       = 256;
 constexpr int q4k_gdn_pf_conv_tt    = 16;
 constexpr int q4k_gdn_pf_out_tt     = 4;
@@ -91,8 +105,8 @@ Q4_DEV void q4k_gdn_conv_prep_pf(const q4_item & it, unsigned char * lds, const 
     if (bx == 0) {
         for (int t = t0; t < t1; ++t) {
             for (int hb = tid; hb < a.Hv; hb += NT) {
-                const float bl = a.b[(size_t) t * (size_t) a.ld_b + (size_t) hb];
-                const float al = a.al[(size_t) t * (size_t) a.ld_al + (size_t) hb];
+                const float bl = a.b[(size_t) t * (size_t) a.ld_b + (size_t) q4g_fast_ba_index(a, hb, false)];
+                const float al = a.al[(size_t) t * (size_t) a.ld_al + (size_t) q4g_fast_ba_index(a, hb, true)];
                 a.beta[(size_t) t * (size_t) a.Hv + (size_t) hb] = q4g_fast_sigmoid(bl);
                 a.g[(size_t) t * (size_t) a.Hv + (size_t) hb]    = q4g_fast_softplus(al + a.dt[hb]) * a.a[hb];
             }
@@ -318,10 +332,10 @@ Q4_DEV void q4k_gdn_out_pf(const q4_item & it, unsigned char * lds, const q4a_gd
             const float sc = 1.0f / q4_sqrtf(ss * (1.0f / 128.0f) + a.eps);
             float       z0, z1, z2, z3;
             q4h_ld4_v2(a.z + (size_t) t * (size_t) a.ld_z + (size_t) h * 128u + (size_t) e0, z_a16, z0, z1, z2, z3);
-            const float y0 = ((x0 * sc) * nw0) * q4g_fast_sigmoid(z0);
-            const float y1 = ((x1 * sc) * nw1) * q4g_fast_sigmoid(z1);
-            const float y2 = ((x2 * sc) * nw2) * q4g_fast_sigmoid(z2);
-            const float y3 = ((x3 * sc) * nw3) * q4g_fast_sigmoid(z3);
+            const float y0 = ((x0 * sc) * nw0) * q4g_fast_gate(a, z0);
+            const float y1 = ((x1 * sc) * nw1) * q4g_fast_gate(a, z1);
+            const float y2 = ((x2 * sc) * nw2) * q4g_fast_gate(a, z2);
+            const float y3 = ((x3 * sc) * nw3) * q4g_fast_gate(a, z3);
             q4h_st4_v2(a.y + (size_t) t * (size_t) a.ld_y + (size_t) h * 128u + (size_t) e0, y_a16, y0, y1, y2, y3);
         }
     }
@@ -371,8 +385,8 @@ Q4_DEV void q4k_gdn_conv_prep_t1(const q4_item & it, unsigned char * lds, const 
 
     for (int t = 0; t < T; ++t) {
         if (bx == 0 && tid < a.Hv) {
-            const float bl            = a.b[(size_t) t * (size_t) a.ld_b + (size_t) tid];
-            const float al            = a.al[(size_t) t * (size_t) a.ld_al + (size_t) tid];
+            const float bl            = a.b[(size_t) t * (size_t) a.ld_b + (size_t) q4g_fast_ba_index(a, tid, false)];
+            const float al            = a.al[(size_t) t * (size_t) a.ld_al + (size_t) q4g_fast_ba_index(a, tid, true)];
             a.beta[(size_t) t * (size_t) a.Hv + (size_t) tid] = q4g_fast_sigmoid(bl);
             a.g[(size_t) t * (size_t) a.Hv + (size_t) tid]    = q4g_fast_softplus(al + a.dt[tid]) * a.a[tid];
         }
@@ -457,7 +471,7 @@ Q4_DEV void q4k_gdn_scan_t1(const q4_item & it, unsigned char * lds, const q4a_g
     const int  row = r0 + g;
     const int  h   = r0 >> 7;
     const int  j   = row - (h << 7);
-    const int  kh  = h % a.Hk;
+    const int  kh  = q4k_gdn_kh(a, h);
     const int  kd  = q4a_gdn_kd(a);
     const int  cd  = q4a_gdn_cd(a);
     const int  vd  = q4a_gdn_vd(a);
@@ -588,7 +602,7 @@ Q4_DEV void q4k_gdn_out_t1(const q4_item & it, unsigned char * lds, const q4a_gd
         const float scale = 1.0f / q4_sqrtf(ss / 128.0f + a.eps);
         const float zv    = a.z[(size_t) t * (size_t) a.ld_z + (size_t) h * 128u + (size_t) e];
         a.y[(size_t) t * (size_t) a.ld_y + (size_t) h * 128u + (size_t) e] =
-            ((xv * scale) * a.norm_w[e]) * q4g_fast_sigmoid(zv);
+            ((xv * scale) * a.norm_w[e]) * q4g_fast_gate(a, zv);
     }
 }
 
@@ -607,7 +621,7 @@ Q4_DEV void q4k_gdn_scan_out_t1(const q4_item & it, unsigned char * lds, const q
     const int  g   = q4_group16(it);
     const int  l   = q4_lane16(it);
     const int  h   = it.bx();
-    const int  kh  = h % a.Hk;
+    const int  kh  = q4k_gdn_kh(a, h);
     const int  kd  = q4a_gdn_kd(a);
     const int  cd  = q4a_gdn_cd(a);
     const bool win = (st_rec.flags & q4_step_window) != 0 && a.st.win != nullptr;
@@ -713,7 +727,7 @@ Q4_DEV void q4k_gdn_scan_out_t1(const q4_item & it, unsigned char * lds, const q
             const float scale = 1.0f / q4_sqrtf(ss / 128.0f + a.eps);
             const float zv    = a.z[(size_t) t * (size_t) a.ld_z + (size_t) h * 128u + (size_t) tid];
             a.y[(size_t) t * (size_t) a.ld_y + (size_t) h * 128u + (size_t) tid] =
-                ((xv * scale) * a.norm_w[tid]) * q4g_fast_sigmoid(zv);
+                ((xv * scale) * a.norm_w[tid]) * q4g_fast_gate(a, zv);
         }
         if (t + 1 < T) {
             q4_sync(it);

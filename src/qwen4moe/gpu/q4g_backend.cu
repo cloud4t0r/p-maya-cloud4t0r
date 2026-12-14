@@ -581,6 +581,7 @@ class q4g_ops final : public q4g_ops_base, public q4_dev_fb, public q4_dev_mm_mu
         }
     }
     void set_prompt_fast(bool on) override { tls().prompt_fast = on; }
+    void set_gemmtc(bool on) override { gemmtc_ = on; }
     void set_verify_window(bool on) override { tls().verify_window = on; }
     void set_fast_class(uint32_t cls) override { tls().fast_cls = cls; }
     void set_kernels2(bool on) override { tls().kernels2 = on; }
