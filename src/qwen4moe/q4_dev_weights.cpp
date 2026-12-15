@@ -1038,6 +1038,14 @@ struct stager {
             if (buf[k] == nullptr) {
                 buf[k] = ops.alloc(dev, (size_t) chunk, q4_mem::host_pinned);
             }
+#if defined(__linux__)
+            if (len >= (64u << 10)) {
+                // Ask for this chunk's pages before copying them: on a cold mmap, the per-expert (0.6-0.7 MiB)
+                // faults do not build a useful readahead stream on their own.
+                (void) ::madvise(const_cast<uint8_t *>(static_cast<const uint8_t *>(src) + off), (size_t) len,
+                                 MADV_WILLNEED);
+            }
+#endif
             std::memcpy(buf[k], static_cast<const uint8_t *>(src) + off, (size_t) len);
             ops.copy(l, static_cast<uint8_t *>(dst) + off, buf[k], (size_t) len);
             ev[k] = ops.event_record(l);

@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <numeric>
 #include <sstream>
@@ -111,6 +112,11 @@ void run_copies(const std::vector<copy_job> & jobs, int threads, bool drop_mmap)
     const int nt = (int) std::min<uint64_t>((uint64_t) std::max(threads, 1), std::max<uint64_t>(total >> 23, 1));
     if (nt <= 1 || jobs.size() < 2) {
         for (const copy_job & j : jobs) {
+#if defined(__linux__)
+            if (drop_mmap && j.n >= (64u << 10)) {
+                (void) ::madvise(const_cast<uint8_t *>(j.src), (size_t) j.n, MADV_WILLNEED);
+            }
+#endif
             std::memcpy(j.dst, j.src, (size_t) j.n);
             if (drop_mmap) {
                 drop_src_cache(j.src, j.n);
@@ -120,8 +126,16 @@ void run_copies(const std::vector<copy_job> & jobs, int threads, bool drop_mmap)
     }
     std::vector<std::thread> th;
     for (int t = 0; t < nt; ++t) {
-        th.emplace_back([&jobs, t, nt, drop_mmap]() {
-            for (size_t i = (size_t) t; i < jobs.size(); i += (size_t) nt) {
+        // Contiguous ranges: with jobs ordered by source (file offset), each thread walks a sequential stream.
+        const size_t i0 = jobs.size() * (size_t) t / (size_t) nt;
+        const size_t i1 = jobs.size() * (size_t) (t + 1) / (size_t) nt;
+        th.emplace_back([&jobs, i0, i1, drop_mmap]() {
+            for (size_t i = i0; i < i1; ++i) {
+#if defined(__linux__)
+                if (drop_mmap && jobs[i].n >= (64u << 10)) {
+                    (void) ::madvise(const_cast<uint8_t *>(jobs[i].src), (size_t) jobs[i].n, MADV_WILLNEED);
+                }
+#endif
                 std::memcpy(jobs[i].dst, jobs[i].src, (size_t) jobs[i].n);
                 if (drop_mmap) {
                     drop_src_cache(jobs[i].src, jobs[i].n);
@@ -1035,7 +1049,13 @@ void q4_expert_tiers::build(int32_t T_cap, const std::vector<uint32_t> & hot, in
     for (const auto & c : chunks) {
         ram_bytes_ += c.second;
     }
-    run_copies(jobs, threads_, plan_.drop_mmap);
+    // The experts were packed in hot order (random across layers and experts); copying them in file-address order
+    // keeps the mmap reads sequential (and the page-cache/disk readahead useful) at every start.
+    std::sort(jobs.begin(), jobs.end(),
+              [](const copy_job & a, const copy_job & b) { return std::less<const uint8_t *>{}(a.src, b.src); });
+    // The pinned copy is the live copy: release the source's clean mmap pages as each one is copied, so the host
+    // does not hold the RAM tier twice and the freed memory stays available for the VRAM weights' page cache.
+    run_copies(jobs, threads_, true);
     for (size_t x = 0; x < n_all; ++x) {
         ++n_[(int) tier_[x]];
     }
@@ -2107,6 +2127,8 @@ void q4_expert_tiers::prepare(const q4_launch & l, int il, const int32_t * sel, 
             slot_used_[(size_t) best]  = calls_;
             where_[x0 + (size_t) e]    = best;
         }
+        std::sort(jobs.begin(), jobs.end(),
+                  [](const copy_job & a, const copy_job & b) { return std::less<const uint8_t *>{}(a.src, b.src); });
         run_copies(jobs, threads_, plan_.drop_mmap);
     }
     for (size_t ti = 0; ti < tabs_.size(); ++ti) {
