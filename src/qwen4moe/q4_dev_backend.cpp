@@ -4081,8 +4081,9 @@ class dev_backend final : public q4::backend {
     // is taken back before any step that uses the full set and given again at the next short step, a page when a
     // sequence takes it. What is idle is read from the running backend (the page allocator's free list, the kind
     // of step), never assumed.
-    //   MAYA_Q4_GPU_EXPERT_LEND=auto|on|off   auto (default): on for a FITQ model whose experts are placed by use,
-    //                                         off for a GGUF model (its A/B showed no gain; "on" asks for it)
+    //   MAYA_Q4_GPU_EXPERT_LEND=auto|on|off   auto (default): on for a FITQ model and for a plain qwen3next model
+    //                                         (whose experts go to RAM), off for the other GGUF families; "on" asks
+    //                                         for it on any model, "off" turns it off
     bool expert_lend_wanted() const {
         if (!expert_swap_wanted()) {
             return false;
@@ -4090,9 +4091,10 @@ class dev_backend final : public q4::backend {
         if (const char * v = std::getenv("MAYA_Q4_GPU_EXPERT_LEND"); v != nullptr && *v != 0 && std::string(v) != "auto") {
             return std::string(v) != "off" && std::string(v) != "0";
         }
-        // auto: a FITQ model. On a GGUF model the idle memory is a few percent of the experts in VRAM and the A/B
-        // showed no gain outside the noise (same tokens either way), so its behaviour stays as it was; "on" asks for it.
-        return m_.file().is_fitq();
+        // auto: a FITQ model, and plain qwen3next whose GGUF experts spill to the RAM tier (lending the idle prompt
+        // scratch and attention pages measured 44 -> 59 tok/s of decode there). Other GGUF families keep the old
+        // behaviour; "on" asks for it.
+        return m_.file().is_fitq() || m_.hp().plain();
     }
 
     // Runs a short step on the part's small scratch set: swapped in for the scope, back at its end.
