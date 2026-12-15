@@ -1,1 +1,0 @@
-run-maya-inkling-2-mini.sh
