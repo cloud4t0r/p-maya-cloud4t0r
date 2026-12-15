@@ -22,7 +22,7 @@ import re
 import sys
 from pathlib import Path
 
-FAMILIES = ("glm", "deepseek", "minimax", "qwen", "hy4", "ik2", "ling", "ergo", "qwen4moe")
+FAMILIES = ("glm", "deepseek", "minimax", "qwen", "hy4", "ik2", "ling", "ergo", "qwen4moe", "qwen3next")
 # ("qwen": CYBER-FROST-3.8-PS, the Qwen3.8-Flash-Next fine-tune - qwen4exp, on the `maya` engine's own Qwen path)
 # ("ik2": thinkingmachines' Inkling 2 on maya-ik2 - Inkling-2-Mini, and the 594B Inkling-2-Small on the same engine:
 #  its files are one more file set of the family, IK2_SMALL_QUANT; its name IK2_SMALL / IK2_SMALL_SHOWN)
@@ -31,13 +31,14 @@ FAMILIES = ("glm", "deepseek", "minimax", "qwen", "hy4", "ik2", "ling", "ergo", 
 #  is named: the engine (maya-qwen4moe), its INFO engine_kind, the setup's installer record and --qwen4moe-quant,
 #  tools/qwen4moe_detect.py's FAMILY; the configs say qwen4 - maya-qwen4-<key>.json)
 QWEN4 = "qwen4moe"
+QWEN3NEXT = "qwen3next"
 MODEL = {"glm": "GLM-5.3-Flash", "deepseek": "DeepSeek-V4.1-Flash-1017", "minimax": "MiniMax-M3.1-Flash",
          "qwen": "CYBER-FROST-3.8-PS", "hy4": "Hy4-Flash", "ik2": "Inkling-2-Mini", "ling": "Ling-3.2-air",
-         "ergo": "Ergo", QWEN4: "Qwen4-35B-A3B"}   # ("hy4": Tencent's Hy4-flash, on maya-hy4; Qwen4: its GGUFs' general.name)
+         "ergo": "Ergo", QWEN4: "Qwen4-35B-A3B", QWEN3NEXT: "Qwen3-Coder-Next"}
 SHOWN = {"glm": "GLM-5.3-Flash", "deepseek": "DeepSeek V4.1", "minimax": "MiniMax M3.1",
          "qwen": "Qwen-3.8-Flash-Next (CYBER-FROST)", "hy4": "Hy4-Flash",
          "ik2": "Inkling 2 Mini", "ling": "Ling-3.2-air", "ergo": "Ergo",
-         QWEN4: "Qwen4-35B-A3B"}   # the model's name on screen (the chat header: serve/web/lib.js's
+         QWEN4: "Qwen4-35B-A3B", QWEN3NEXT: "Qwen3-Coder-Next"}   # the model's name on screen (the chat header: serve/web/lib.js's
                                                          # modelName(id, true), "Qwen-3.8-Flash-Next"); its ids stay
 SEP = " · "
 
@@ -89,6 +90,9 @@ MODEL_DEFAULTS = {
     # high ("By default, Qwen4 operates in thinking mode reasoning_effort=high"; the page offers none / low / high /
     # max, max the template's xhigh - docs/QWEN4MOE_PLAN.md, section 3A)
     QWEN4: ({"temperature": 1.0, "top_p": 0.95, "top_k": 20}, "high"),
+    # Qwen3-Coder-Next: Qwen/Qwen3-Coder-Next's card / tokenizer config (temperature 1.0, top_p 0.95, top_k 20); its
+    # chat template has no thinking mode (answers directly), so its level is "none"
+    QWEN3NEXT: ({"temperature": 1.0, "top_p": 0.95, "top_k": 20}, "none"),
 }
 GLM53 = "glm53"
 
@@ -143,6 +147,16 @@ def model_key(cfg: dict) -> str:
     return GLM53 if fam == "glm" and is_glm53(cfg) else fam
 
 
+def is_qwen3next(cfg: dict) -> bool:
+    """Whether a config runs Qwen3-Coder-Next (family "qwen3next") on the maya-qwen4moe engine."""
+    inst = cfg.get("installer") or {}
+    return (inst.get("family") == QWEN3NEXT or inst.get("model") == QWEN3NEXT
+            or str(cfg.get("model_name") or "").lower() == "qwen3-coder-next"
+            or (("qwen3next" in str(cfg.get("exe") or "").lower()) or
+                any("qwen3-coder-next" in str(a).lower() or "qwen3next" in str(a).lower()
+                    for a in (cfg.get("args") or []))))
+
+
 IK2_MINI = "ik2-mini"
 
 
@@ -177,6 +191,9 @@ def tier_of(cfg: dict) -> str:
     if fam == QWEN4:                                   # (no Maya tier: unsloth's name, whichever of its names the
         k = config_key(cfg) or qwen4_key(quant) or quant.lower()   # installer's "quant" holds)
         return QWEN4_NAMES.get(k, quant)
+    if fam == QWEN3NEXT:
+        k = config_key(cfg) or qwen3next_key(quant) or quant.lower()
+        return QWEN3NEXT_NAMES.get(k, quant)
     for f, key, tier, _ in QUANTS:
         if f == fam and quant in (key, tier):
             return tier
@@ -334,6 +351,70 @@ QWEN4_IDS = ("qwen4", QWEN4, "qwen4-35b-a3b", "qwen4-35b", "qwen4-a3b", "qwen/qw
 # here, and the Models page's catalog reads it through that reader (serve/model_pull.py)
 QWEN4_MANIFEST = Path(__file__).resolve().parent / "qwen4" / "download.json"
 
+# Qwen3-Coder-Next (maya-qwen4moe's plain qwen3next architecture): unsloth's 22 UD GGUF quants, read in place -
+# its own family (maya.py's setup, configs and Models page) with the same engine.  Keys are the quant names in lower
+# case, setup ids qwen3-coder-next-<key>, configs maya-qwen3-coder-next-<key>.json.
+QWEN3NEXT_REPO = "unsloth/Qwen3-Coder-Next-GGUF"
+QWEN3NEXT_REVISION = "ce09c67b53bc8739eef83fe67b2f5d293c270632"
+QWEN3NEXT_MANIFEST = Path(__file__).resolve().parent / "qwen4" / "qwen3next_download.json"
+QWEN3NEXT_QUANT_NAMES = ("UD-TQ1_0", "UD-IQ1_S", "UD-IQ1_M", "UD-IQ2_XXS", "UD-IQ2_M", "UD-Q2_K_XL", "UD-IQ3_XXS",
+                         "UD-IQ3_S", "UD-Q3_K_S", "UD-Q3_K_M", "UD-Q3_K_XL", "UD-IQ4_XS", "UD-IQ4_NL", "UD-Q4_K_S",
+                         "UD-Q4_K_M", "UD-Q4_K_XL", "UD-Q5_K_S", "UD-Q5_K_M", "UD-Q5_K_XL", "UD-Q6_K", "UD-Q6_K_XL",
+                         "UD-Q8_K_XL")
+QWEN3NEXT_NAMES = {n.lower(): n for n in QWEN3NEXT_QUANT_NAMES}
+QWEN3NEXT_QUANTS = tuple((QWEN3NEXT, n.lower(), n, f"qwen3-coder-next-{n.lower()}") for n in QWEN3NEXT_QUANT_NAMES)
+QWEN3NEXT_IDS = ("qwen3next", "qwen3-coder-next", "qwen/qwen3-coder-next", QWEN3NEXT_REPO.lower(),
+                 *(f"qwen3-coder-next-{n.lower()}" for n in QWEN3NEXT_QUANT_NAMES))
+
+
+def qwen3next_key(name: str) -> str | None:
+    """The key of a Qwen3-Coder-Next quant a name gives ("ud-q4_k_xl"), from its file name, its Hugging Face name
+    (unsloth/Qwen3-Coder-Next-GGUF:UD-Q4_K_XL) or its setup id qwen3-coder-next-<key>, any case; None otherwise."""
+    low = (name or "").strip().lower().removeprefix("hf.co/")
+    repo_prefix = f"{QWEN3NEXT_REPO.lower()}:"
+    if low.startswith(repo_prefix):
+        rest = low[len(repo_prefix):]
+        return rest if rest in QWEN3NEXT_NAMES else None
+    for prefix in ("qwen3-coder-next-", "qwen3next-", "qwen3next_", "qwen3-coder-next-ud-"):
+        if low.startswith(prefix):
+            rest = low[len(prefix):]
+            if prefix == "qwen3-coder-next-ud-":
+                rest = "ud-" + rest
+            if rest in QWEN3NEXT_NAMES:
+                return rest
+    for prefix in (f"{QWEN3NEXT_REPO.split('/')[-1].lower()}-", "qwen3-coder-next-"):
+        if low.startswith(prefix):
+            rest = low[len(prefix):]
+            if rest in QWEN3NEXT_NAMES:
+                return rest
+    if low.endswith(".gguf"):
+        low = low[:-5]
+    if low.startswith("qwen3-coder-next-"):
+        low = low[len("qwen3-coder-next-"):]
+    return low if low in QWEN3NEXT_NAMES else None
+
+
+def qwen3next_bits(name: str) -> float | None:
+    """A rough bits-per-weight figure from the quant's name (for the catalog), or None."""
+    key = qwen3next_key(name)
+    if not key:
+        return None
+    if "q8" in key:
+        return 8.0
+    if "q6" in key:
+        return 6.2
+    if "q5" in key:
+        return 5.3
+    if "q4" in key:
+        return 4.7 if "xl" in key or "m" in key else 4.3
+    if "q3" in key:
+        return 3.7
+    if "q2" in key or "iq2" in key:
+        return 2.6
+    if "iq1" in key or "tq1" in key:
+        return 1.8
+    return None
+
 
 def qwen4_by(name: str) -> str:
     """Who published a Qwen4 GGUF quant ("ISTA-DASLab" for GSQ-RCO-*, else "unsloth")."""
@@ -435,7 +516,8 @@ OTHERS = {("deepseek", "gguf-q8"): "UD-Q8_K_XL", ("deepseek", "gguf-q4"): "UD-Q4
           ("ik2", "ud-q4_k_xl"): "unsloth UD-Q4_K_XL",  # (unsloth's GGUF of Inkling-2-Mini: the setup's before)
           ("ik2", "iq2_xxs-mix"): "IQ2_XXS-mix",        # (Inkling-2-Small's GGUF, peasantsmith/Inkling-2-Small-GGUF)
           ("ik2", "iq1_s-mix"): "IQ1_S-mix",            # (its smaller GGUF, the same repo: 129.7 GB)
-          **{(QWEN4, n.lower()): n for n in QWEN4_NAMES.values()}}   # (unsloth's 23 GGUFs, ISTA's, the FITQ ones)
+          **{(QWEN4, n.lower()): n for n in QWEN4_NAMES.values()},   # (unsloth's 23 GGUFs, ISTA's, the FITQ ones)
+          **{(QWEN3NEXT, n.lower()): n for n in QWEN3NEXT_NAMES.values()}}
 # files of the base model rather than CYBER-FROST: the model's name on screen without "(CYBER-FROST)"
 SHOWN_KEY = {("qwen", "ud-iq2_xs"): "Qwen-3.8-Flash-Next",
              ("ik2", "iq2_xxs-mix"): "Inkling 2 Small",   # (Inkling 2's other size: its own name on screen)
@@ -489,7 +571,7 @@ def tier(family: str, key: str | None) -> str | None:
 
 def setup_id(family: str, key: str | None) -> str | None:
     """A Maya quant's setup id ("minimax-maya-xs"; unsloth's Qwen4 quants too, "qwen4-ud-q4_k_xl"), or None."""
-    return next((i for f, k, _, i in (*QUANTS, *QWEN4_QUANTS) if f == family and k == key), None)
+    return next((i for f, k, _, i in (*QUANTS, *QWEN4_QUANTS, *QWEN3NEXT_QUANTS) if f == family and k == key), None)
 
 
 def full_name(family: str, key: str | None) -> str | None:
@@ -497,6 +579,8 @@ def full_name(family: str, key: str | None) -> str | None:
     own, "Qwen4-35B-A3B-UD-Q4_K_XL"), or None."""
     if family == QWEN4:
         return f"{MODEL[family]}-{QWEN4_NAMES[key]}" if key in QWEN4_NAMES else None
+    if family == QWEN3NEXT:
+        return f"{MODEL[family]}-{QWEN3NEXT_NAMES[key]}" if key in QWEN3NEXT_NAMES else None
     t = tier(family, key)
     return f"{MODEL[family]}-{t}" if t else None
 
@@ -524,6 +608,9 @@ def config_stem(family: str, key: str | None) -> str | None:
     if family == QWEN4:                                # (unsloth's quant by its key; a GGUF of the user's own: one -
         k = str(key or "").lower()                     #  never None: the setup writes f"{config_stem(...)}.json")
         return f"maya-qwen4-{k}" if k in QWEN4_NAMES else "maya-qwen4"
+    if family == QWEN3NEXT:
+        k = str(key or "").lower()
+        return f"maya-qwen3-coder-next-{k}" if k in QWEN3NEXT_NAMES else "maya-qwen3-coder-next"
     return f"maya-{setup_id(family, key)}" if family in ("minimax", "hy4") and setup_id(family, key) else None
 
 
@@ -560,7 +647,12 @@ def resolve(name: str, glm_downloads=()) -> tuple | None:
         return QWEN4, qwen4_key(low)
     if low in QWEN4_IDS:                               # (... or the model alone: its files then asked)
         return QWEN4, None
-    for f in ("deepseek", "minimax", "qwen", "hy4", QWEN4):
+    if low in QWEN3NEXT_IDS or low in ("qwen3-coder-next", "qwen3next", MODEL[QWEN3NEXT].lower()):
+        k = qwen3next_key(low)
+        return QWEN3NEXT, k
+    if low not in QWEN3NEXT_NAMES and qwen3next_key(low):
+        return QWEN3NEXT, qwen3next_key(low)
+    for f in ("deepseek", "minimax", "qwen", "hy4", QWEN4, QWEN3NEXT):
         if low == MODEL[f].lower():
             return f, None
     return None
@@ -575,6 +667,8 @@ def family_of(cfg: dict) -> str:
     "glm"."""
     inst = cfg.get("installer") or {}
     exe = Path(str(cfg.get("exe", ""))).name
+    if inst.get("family") == QWEN3NEXT or inst.get("model") == QWEN3NEXT or is_qwen3next(cfg):
+        return QWEN3NEXT
     if inst.get("family") == QWEN4 or exe.startswith("maya-qwen4moe"):   # (before "qwen": Qwen3.8's, the `maya` engine)
         return QWEN4
     if inst.get("family") == "hy4" or exe.startswith("maya-hy4"):
@@ -619,6 +713,9 @@ def config_key(cfg: dict) -> str | None:
         q = inst.get("qwen4moe_quant")                 #  a GGUF of the user's own: none)
         hit = resolve(str(q)) if q else None           # (a full name: "Qwen4-35B-A3B-UD-Q4_K_XL")
         return hit[1] if hit and hit[0] == QWEN4 else (qwen4_key(str(q)) or str(q).lower()) if q else None
+    if fam == QWEN3NEXT:
+        q = inst.get("qwen3next_quant") or inst.get("quant")
+        return qwen3next_key(str(q)) if q else None
     return inst.get("quant")
 
 

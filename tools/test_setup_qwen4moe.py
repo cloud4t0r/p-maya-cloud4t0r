@@ -1417,8 +1417,9 @@ class IntelAndMixed(TempDir):
         with mock.patch.object(maya, "choose", pick), mock.patch.object(maya, "intel_glm_cfg", return_value=False), \
                 mock.patch.object(maya, "qwen4_fitq_runs_here", return_value=True):
             self.assertEqual(maya.choose_intel_model(args(backend="intel"), {}), maya.QWEN4)
-            self.assertEqual(len(rows), 3)                            # (Qwen4-35B-A3B first on Intel with FITQ live)
+            self.assertEqual(len(rows), 4)                            # (Qwen4-35B-A3B first on Intel with FITQ live)
             self.assertEqual(rows[0][0], "Qwen4-35B-A3B")
+            self.assertIn("Qwen3-Coder-Next", [r[0] for r in rows])
             with mock.patch.object(Q4S, "ENGINE_BACKENDS", ("cpu", "hip")):
                 self.assertEqual(maya.choose_intel_model(args(backend="intel"), {}), maya.INTEL_GLM_QUANT)
                 self.assertEqual(len(rows), 2)                        # (a build without the SYCL kernels: not offered)

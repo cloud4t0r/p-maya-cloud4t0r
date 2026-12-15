@@ -1746,8 +1746,8 @@ The switch is there only when the model has a direction file and its engine proj
 MiniMax (`maya-mm3`, not with `--tp`: the tensor-parallel path does not project), and GLM-5.3-Flash and GLM-5.3
 (`maya --glm-pack ... --ablate FILE`, a control vector of the model's hidden size; not on the Mac engine) and
 Inkling-2-Mini (`maya-ik2`, not with `IK2_EP` / `IK2_TP`, which sum the residual on the other card) and
-Qwen4-35B-A3B (`maya-qwen4moe`, on its CPU, CUDA, HIP and SYCL backends). Qwen has
-none. Maya's own direction files are published for DeepSeek-V4.1-Flash, MiniMax-M3.1-Flash, GLM-5.3-Flash, GLM-5.3 and
+Qwen4-35B-A3B (`maya-qwen4moe`, on its CPU, CUDA, HIP and SYCL backends). Qwen (CYBER-FROST) and Qwen3-Coder-Next
+have none. Maya's own direction files are published for DeepSeek-V4.1-Flash, MiniMax-M3.1-Flash, GLM-5.3-Flash, GLM-5.3 and
 Inkling-2-Mini, and Qwen4-35B-A3B's is fetched the same way from its repo (the setup downloads them, see below); for
 another model `tools/ablate_fit.py` fits one. On GLM the projection covers every write of the
 main layers on every path - the decode token, the verify windows, the batched rows of `--parallel` (each row by its
@@ -3369,6 +3369,20 @@ untested and refused unless this is set when the setup or `--check` runs (in the
 | Variable | Default | What it does |
 |---|---|---|
 | `MAYA_HIP_ALLOW_ROCM6` | unset (ROCm 6 refused) | `1`: the setup goes on with a ROCm 6.x, with a warning (untested: the build or the engine may fail); the build then takes hipBLAS 2's `HIPBLAS_V2` API and leaves out `hipblasSetWorkspace`, which hipBLAS 2 does not have |
+
+## Qwen3-Coder-Next
+
+Qwen3-Coder-Next runs on the same `maya-qwen4moe` engine as Qwen4-35B-A3B; its guide is
+[docs/QWEN3NEXT.md](QWEN3NEXT.md), its full switch list the engine's own
+[docs/qwen4moe/SWITCHES.md](qwen4moe/SWITCHES.md). Its configs (`maya-qwen3-coder-next-<quant>.json`) take the
+same engine variables as Qwen4-35B-A3B below; the model-specific defaults are the F16 KV cache (`--kv f16`, Q8 with
+`--kv q8`), prompt-lookup drafting (`--drafting lookup`, `lookup_policy: copy_edit`, off with `--drafting off`),
+the 8K-256K context choices (128K default) and sampling temperature 1.0 / top-p 0.95 / top-k 20 with no thinking
+level. The learned expert profile sits beside the calibration store
+(`<model folder>/maya-qwen4moe/expert-profile-<quant>.bin`, `expert-profile.bin` for a GGUF of your own) and its
+counted history is capped at 1,000,000 picks; `MAYA_Q4_EXPERT_PROFILE_CAP` changes the cap and `0` disables it.
+`MAYA_Q4_GPU_EXPERT_LEND=auto` is on for plain `qwen3next` models (idle VRAM lent to spill experts). There is no MTP
+drafting, n-gram table, vision, `--parallel` above 1 or refusal-direction file for this model.
 
 ## Qwen4-35B-A3B
 

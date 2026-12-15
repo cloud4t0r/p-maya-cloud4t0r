@@ -4,7 +4,7 @@
 
 <h1 align="center">Project Maya</h1>
 
-<p align="center"><b>GLM-5.3 (744 B), GLM-5.3-Flash (321 B), DeepSeek-V4.1-Flash-1017 (748 B), MiniMax-M3.1-Flash (428 B), Hy4-Flash (220 B), Ling-3.2-air (128 B), Inkling 2 Small (594 B), Qwen4-35B-A3B (35 B) and Inkling 2 Mini (26 B) on your own GPU</b><br>
+<p align="center"><b>GLM-5.3 (744 B), GLM-5.3-Flash (321 B), DeepSeek-V4.1-Flash-1017 (748 B), MiniMax-M3.1-Flash (428 B), Hy4-Flash (220 B), Ling-3.2-air (128 B), Inkling 2 Small (594 B), Qwen4-35B-A3B (35 B), Qwen3-Coder-Next (80 B) and Inkling 2 Mini (26 B) on your own GPU</b><br>
 private and fast · one NVIDIA GPU or up to 16 · AMD, Intel Arc and Windows · chat, pictures, OpenAI- and
 Anthropic-compatible API · several requests at once</p>
 
@@ -29,7 +29,7 @@ with <b><a href="https://github.com/needmorevram">@needmorevram</a></b></p>
 <sub>Project Maya is free. If it runs well on your PC, sponsoring it pays for the test hardware and the work on it.</sub></p>
 
 Models this size usually need a datacenter. Maya runs seven of them on the hardware you already have:
-**GLM-5.3**, **GLM-5.3-Flash**, **DeepSeek-V4.1-Flash-1017**, **MiniMax-M3.1-Flash**, **Hy4-Flash**, **Ling-3.2-air** and **Inkling 2 Small** - and the smaller **Qwen4-35B-A3B** and **Inkling 2 Mini**. Each model has an engine built for it. It
+**GLM-5.3**, **GLM-5.3-Flash**, **DeepSeek-V4.1-Flash-1017**, **MiniMax-M3.1-Flash**, **Hy4-Flash**, **Ling-3.2-air** and **Inkling 2 Small** - and the smaller **Qwen4-35B-A3B**, **Qwen3-Coder-Next** and **Inkling 2 Mini**. Each model has an engine built for it. It
 keeps the experts your conversation uses most on the GPU, the next ones in RAM and the rest on your NVMe SSD, and moves
 them as you chat. It measures your GPUs, CPU, RAM and SSD and tunes itself to them. Nothing leaves your machine.
 
@@ -44,7 +44,7 @@ them as you chat. It measures your GPUs, CPU, RAM and SSD and tunes itself to th
 - **Everything in the box:** a chat and a live monitor in the browser, pictures on the models that read them, thinking
   levels, a Models page that downloads, loads and deletes models, a Turbo button, a one-command setup.
 
-The Qwen4 engine (`src/qwen4moe/`) ships under its own licence, the Project Maya Attribution License 1.0:
+The Qwen4 engine (`src/qwen4moe/`, also used by Qwen3-Coder-Next) ships under its own licence, the Project Maya Attribution License 1.0:
 *Qwen4 engine by Peasant Smith / Project Maya - https://github.com/mw00/project-maya* — [LICENSES.md](LICENSES.md)
 lists the paths.
 
@@ -84,6 +84,7 @@ recommends one for your PC; to pick one yourself, give its setup id: `./setup.sh
 | **[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B)**<br><sub>Qwen · [Apache 2.0](LICENSE.qwen4) · 35 B, 3 B active · reads pictures on CPU and GPU · NVIDIA, AMD on Linux, Intel Arc, CPU</sub> | **Recommended:** [FITQ 4.0 bpw](https://huggingface.co/peasantsmith/Qwen4-35B-A3B-FITQ) · `qwen4-fitq-4.0bpw` (the setup lists it first) - [docs/qwen4moe/FITQ.md](docs/qwen4moe/FITQ.md) | 30.2 GB, incl. 10.6 GB n-gram table | one file with its MTP drafter and n-gram table; every weight on one 24 GB GPU, experts that don't fit in RAM on smaller cards; pre-selected wherever your VRAM and RAM hold it |
 | | [unsloth's GGUF quants](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), all 23 · `qwen4` (the setup suggests one) or e.g. `qwen4-ud-q4_k_xl` | 21.3 GB (UD-IQ1_S)<br>36.2 GB (UD-Q4_K_XL)<br>60.0 GB (Q8_0) | the largest quant that fits your GPUs with room for a 256K context; several GPUs split layers automatically; experts that don't fit stay in RAM or on the SSD; on the CPU without a supported GPU; MTP and n-gram drafting |
 | | [ISTA-DASLab's GSQ-RCO GGUFs](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF): `GSQ-RCO-IQ2_S`, `GSQ-RCO-Q2_K_XL`, `GSQ-RCO-IQ3_XXS`, `GSQ-RCO-IQ3_S` · e.g. `qwen4-gsq-rco-iq2_s` | 35.2 GB (`IQ2_S`) to 38.4 GB (`IQ3_S`), incl. 21.8 GB n-gram table | paired with Maya's Q8_0 n-gram table; MTP drafting and GPU pictures |
+| **[Qwen3-Coder-Next](https://huggingface.co/Qwen/Qwen3-Coder-Next)**<br><sub>Qwen · [Apache 2.0](LICENSE.qwen3next) · 80 B, 3 B active · text only · NVIDIA, AMD on Linux, Intel Arc, CPU</sub> | [unsloth's UD GGUFs](https://huggingface.co/unsloth/Qwen3-Coder-Next-GGUF), 22 quants · `qwen3-coder-next` (the setup suggests one) or e.g. `qwen3-coder-next-ud-q4_k_xl` - [docs/QWEN3NEXT.md](docs/QWEN3NEXT.md) | 18.9 GB (UD-TQ1_0)<br>49.6 GB (UD-Q4_K_XL)<br>86.3 GB (UD-Q8_K_XL) | same `maya-qwen4moe` engine, no pack; up to 262,144 context; prompt-lookup drafting; experts that don't fit stay in RAM or on the SSD; no MTP or vision; one answer at a time |
 | **[Inkling 2 Small](https://huggingface.co/thinkingmachines/Inkling-2-Small)**<br><sub>Thinking Machines · Apache 2.0 · 594 B, ~17 B active · up to 1M context · reads pictures · NVIDIA, AMD on Linux</sub> | [IQ2_XXS-mix](https://huggingface.co/peasantsmith/Inkling-2-Small-GGUF) GGUF · `inkling-2-small` | 150 GB | PCs with about 150 GB of RAM + VRAM: one or more cards from 12 GB (up to 8 on Linux), the experts that don't fit stay in RAM; or a Ryzen AI Max with 192 GB; its own MTP drafter |
 | | [IQ1_S-mix](https://huggingface.co/peasantsmith/Inkling-2-Small-GGUF) GGUF · `inkling-2-small-iq1_s-mix` | 129.7 GB | PCs with about 130 GB of RAM + VRAM (the setup picks it where the 150 GB file does not fit); the same drafter and pictures |
 | **[Ling-3.2-air](https://huggingface.co/inclusionAI/Ling-3.2-air)**<br><sub>inclusionAI · MIT · 128 B · 512 experts a layer, 8 a token · up to 262,144 context · reads pictures · NVIDIA (Linux and Windows), AMD on Linux</sub> | [Maya-S](https://huggingface.co/peasantsmith/Ling-3.2-air-Maya-GGUF) · `ling-3.2-air-maya-s`<br>Maya-M · `ling-3.2-air-maya-m`<br>Maya-L · `ling-3.2-air-maya-l` | 36.9 GB<br>46.0 GB<br>59.2 GB | PCs whose VRAM + RAM hold the file (the setup picks the largest that fits; what VRAM doesn't hold is computed on the CPU); thinking on or off, tool calls, MTP drafting with the model's own block |
@@ -423,7 +424,7 @@ starts it again right away.
 - **Mac with Apple Silicon (experimental, GLM-5.3-Flash only):** `./maya.sh --backend metal` (on a Mac, `./maya.sh`
   picks Metal by itself) - see [docs/METAL.md](docs/METAL.md). Built and unit-tested on GitHub's Macs, not yet tested
   by us with the real model (we have no Mac): if you run it, please tell us how it went in an issue.
-- **Intel Arc (preview):** Inkling 2 Mini and Qwen4-35B-A3B, and as experimental GLM-5.3-Flash · Maya-XS and Hy4-Flash · Maya-XS, on a discrete Arc card (A-series or B-series, 8 GB of VRAM or more) on Windows or on
+- **Intel Arc (preview):** Inkling 2 Mini, Qwen4-35B-A3B and Qwen3-Coder-Next (text only), and as experimental GLM-5.3-Flash · Maya-XS and Hy4-Flash · Maya-XS, on a discrete Arc card (A-series or B-series, 8 GB of VRAM or more) on Windows or on
   Linux through WSL2; `START-MAYA.bat` / `./setup.sh` picks it by itself on a PC without an NVIDIA or supported AMD card
   (`--backend intel`). It needs Intel's oneAPI DPC++/C++ compiler; oneMKL from the same installer gives full prompt-reading speed (optional) - see the
   v1.1.90, v1.1.93, v1.1.94 and v1.2.1 entries in [CHANGELOG.md](CHANGELOG.md). Integrated Intel graphics are not supported. Tested by us on one Arc B580.
@@ -513,6 +514,8 @@ Speed reports, bug reports and pull requests are welcome: [CONTRIBUTING.md](CONT
   [ISTA-DASLab's](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF); its FITQ quant is
   [peasantsmith's](https://huggingface.co/peasantsmith/Qwen4-35B-A3B-FITQ); the drafter, n-gram table and vision files are
   [peasantsmith's](https://huggingface.co/peasantsmith/Qwen4-35B-A3B-Maya-GGUF) and keep its license.
+  [Qwen3-Coder-Next](https://huggingface.co/Qwen/Qwen3-Coder-Next) by Qwen (Apache 2.0); its GGUF quants are
+  [unsloth's](https://huggingface.co/unsloth/Qwen3-Coder-Next-GGUF) and keep its license.
   [Ling-3.2-air](https://huggingface.co/inclusionAI/Ling-3.2-air) by inclusionAI (MIT); Maya's quants and the vision
   file are made from inclusionAI's released weights and keep its license.
   [DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) by DeepSeek (MIT); Maya's
@@ -531,8 +534,9 @@ Speed reports, bug reports and pull requests are welcome: [CONTRIBUTING.md](CONT
 - Maya is open source under the [MIT License](LICENSE); the notices in [LICENSE](LICENSE) and `third_party/` stay
   with every copy.
 
-**The one exception** is the Qwen4 engine — `src/qwen4moe/`, its tests, tools and documents, `tools/qwen4moe_*.py`,
-`tools/test_qwen4moe_*.py` and `cmake/qwen4moe.cmake` — which is under the **Project Maya Attribution License 1.0**
+**The one exception** is the Qwen4 engine — `src/qwen4moe/` (which also runs Qwen3-Coder-Next), its tests, tools
+and documents, `tools/qwen4moe_*.py`, `tools/test_qwen4moe_*.py` and `cmake/qwen4moe.cmake` — which is under the
+**Project Maya Attribution License 1.0**
 (SPDX identifier `LicenseRef-Maya-Attribution-1.0`): *Qwen4 engine by Peasant Smith / Project Maya -
 https://github.com/mw00/project-maya*. It is not MIT, and a program built on it must display that notice.
 [LICENSES.md](LICENSES.md) lists every path and its licence.

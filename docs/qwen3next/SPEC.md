@@ -42,7 +42,8 @@ top-k weights). No attention bias.
 
 Derived: key_dim = d_k * H_k = 2048; value_dim = d_k * H_v = 4096; conv_dim = 2*key_dim + value_dim = 8192.
 Full attention: 16 query heads, 2 KV heads (8 query heads share a KV head), head_dim 256, full RoPE is
-partial (n_rot 64). GDN: 16 key heads, 32 value heads (value head j reads key head j % 16), d_k 128.
+partial (n_rot 64). GDN: 16 key heads, 32 value heads (value head j reads key head j / (H_v / H_k), integer
+division: j // 2 - value heads 2h and 2h+1 share key head h), d_k 128.
 
 ## 2. Tensors
 
@@ -74,7 +75,8 @@ All activations F32.
       `alpha = softplus(a + ssm_dt)`; `gate = alpha * ssm_a` (ssm_a is negative in the weights);
       causal depthwise conv1d over time on `qkv` with kernel `ssm_conv1d` (state = last K_c-1 rows),
       then SiLU; L2-normalise q and k per head (eps 1e-6); repeat-interleave q,k from 16 to 32 heads
-      (value head j reads key head j % 16); gated delta rule with state S [32][128][128] (f32) and decay
+      (value head j reads key head j / (H_v / H_k), integer division: j // 2 - value heads 2h and 2h+1 share
+      key head h); gated delta rule with state S [32][128][128] (f32) and decay
       `gate` (per value head, per token): `S = S * exp(gate) + beta * k * (v - S·k)`, `out = S·q`
       (the llama.cpp gated-delta-net recurrence, delta-net-base.cpp); gated RMSNorm: `out = RMSNorm_per_head(out, ssm_norm) * SiLU(z)`;
       flatten heads (value_dim), `x += attn_output·out`.
@@ -106,5 +108,5 @@ the K/V is 6.4 GB in f16 (3.2 GB in q8).
 
 ## 5. Tokenizer and chat
 
-Qwen2 byte-level BPE (vocab 151936), the GGUF's template (Qwen's `<|im_start|>`/`<|im_end|>`, thinking
-blocks `<think>...</think>`, XML tool calls). Flash attention uses the template's default (thinking on).
+Qwen2 byte-level BPE (vocab 151936, `tokenizer.ggml.pre` = `qwen2`), the GGUF's template (Qwen's
+`<|im_start|>`/`<|im_end|>` turns and XML tool calls; no thinking blocks - the model answers directly).

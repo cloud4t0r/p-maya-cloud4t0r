@@ -1,7 +1,9 @@
 # The models
 
-Maya runs five models, each on an engine built for it. This page has each one's files, what they need and what is
-special about it. Back to the [README](../README.md).
+Maya runs a family of models, each with its own engine or shared engine and its own files. This page has their
+files, what they need and what is special about them; Qwen4-35B-A3B and Qwen3-Coder-Next, on the shared
+`maya-qwen4moe` engine, have their own guides ([QWEN4.md](QWEN4.md), [QWEN3NEXT.md](QWEN3NEXT.md)). Back to the
+[README](../README.md).
 
 - [How the quants are named](#how-the-quants-are-named)
 - [GLM-5.3-Flash](#glm-53-flash)
@@ -9,6 +11,7 @@ special about it. Back to the [README](../README.md).
 - [DeepSeek-V4.1-Flash-1017](#deepseek-v41-flash-1017)
 - [MiniMax-M3.1-Flash](#minimax-m31-flash)
 - [Hy4-Flash](#hy4-flash)
+- [Qwen3-Coder-Next](#qwen3-coder-next)
 - [Inkling-2-Mini](#inkling-2-mini)
 - [Inkling-2-Small](#inkling-2-small)
 - [Community quants of GLM-5.3-Flash](#community-quants-of-glm-53-flash)
@@ -295,6 +298,23 @@ Other GGUF sets of the model are not offered by the setup; `tools/hy4/pack_gguf.
 ([SETTINGS.md](SETTINGS.md#hy4-flash)).
 
 Its engine settings: [SETTINGS.md](SETTINGS.md#hy4-flash).
+
+## Qwen3-Coder-Next
+
+**[Qwen3-Coder-Next](https://huggingface.co/Qwen/Qwen3-Coder-Next)** (Qwen; 80 B parameters, about 3 B active a token;
+Apache 2.0) runs on Maya's `maya-qwen4moe` engine, the same one Qwen4-35B-A3B uses. It has 48 layers (36 Gated
+DeltaNet layers and 12 full-attention layers), 512 routed experts with 10 a token, a 262,144-token context and no
+MTP block, n-gram table, QSA indexer or vision tower. Its GGUF quants are [unsloth's 22 UD
+quants](https://huggingface.co/unsloth/Qwen3-Coder-Next-GGUF) at one pinned revision
+(`tools/qwen4/qwen3next_download.json`), read in place with no pack step; its tokenizer is Qwen2's (`pre "qwen2"`).
+
+| Files | Size | Runs on |
+| --- | ---: | --- |
+| [unsloth's UD GGUFs](https://huggingface.co/unsloth/Qwen3-Coder-Next-GGUF), 22 quants · e.g. `qwen3-coder-next-ud-q4_k_xl` (setup suggests one) or `qwen3-coder-next` | 18.9 GB (UD-TQ1_0), 49.6 GB (UD-Q4_K_XL), 86.3 GB (UD-Q8_K_XL) | NVIDIA V100 / RTX 20+ (CUDA; Pascal experimental), AMD on Linux (HIP), Intel Arc (SYCL preview), CPU; one GPU or a layer split; text only, one answer at a time; prompt-lookup drafting |
+
+Setup: `./maya.sh --setup --model qwen3-coder-next-ud-q4_k_xl` (or `--model qwen3-coder-next`,
+`--qwen3next-quant UD-Q6_K`, or `--model-dir`). Full guide: [QWEN3NEXT.md](QWEN3NEXT.md); architecture:
+[qwen3next/SPEC.md](qwen3next/SPEC.md).
 
 ## Inkling-2-Mini
 

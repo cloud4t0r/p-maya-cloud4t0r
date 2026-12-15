@@ -66,7 +66,7 @@ from pathlib import Path
 __all__ = ["Qwen4Tokenizer", "IncrementalDecoder", "load_tokenizer", "read_gguf_metadata", "write_pack_dir",
            "tokenizer_pre", "PRE_TYPES"]
 
-PRE_TYPES = ("qwen4", "qwen35")
+PRE_TYPES = ("qwen4", "qwen35", "qwen2")
 
 # token types (tokenizer.ggml.token_type) and llama.cpp's token attributes (llama_token_attr bits)
 TYPE_UNDEFINED, TYPE_NORMAL, TYPE_UNKNOWN, TYPE_CONTROL, TYPE_USER_DEFINED, TYPE_UNUSED, TYPE_BYTE = range(7)
@@ -228,7 +228,22 @@ def _split_re():
         r"|[" + _WS + r"]+")
 
 
+def _split_re_qwen2():
+    """unicode_regex_split_custom_qwen2 (llama.cpp QWEN2, Qwen3-Coder-Next's vocabulary): the qwen35 split without
+    combining marks in the word and punctuation classes (\\p{L}+ rather than [\\p{L}\\p{M}]+)."""
+    letter_number, letter, number = (_bmp_ranges(c) for c in ((1, 3), (1,), (3,)))
+    return re.compile(
+        r"'(?:[sStTmMdD]|[rR][eE]|[vV][eE]|[lL][lL])"
+        r"|[^\r\n" + letter_number + "]?[" + letter + "]+"
+        r"|[" + number + "]"
+        r"| ?[^" + _WS + letter_number + r"]+[\r\n]*"
+        r"|[" + _WS + r"]*[\r\n]+"
+        r"|[" + _WS + r"]+(?![^" + _WS + r"])"
+        r"|[" + _WS + r"]+")
+
+
 _SPLIT_RE = _split_re()
+_SPLIT_RE_QWEN2 = _split_re_qwen2()
 _ABOVE_BMP = re.compile("[\U00010000-\U0010ffff]+")
 
 
@@ -238,15 +253,16 @@ def _stand_ins(m) -> str:
     return "".join([_STAND_INS[class_of(ord(c))] for c in m.group()])
 
 
-def _split(text: str) -> list[str]:
-    """The qwen35 split's pieces of raw text, in order (joined, they are the text)."""
+def _split(text: str, pre: str = "qwen35") -> list[str]:
+    """The qwen35 / qwen2 split's pieces of raw text, in order (joined, they are the text)."""
+    rx = _SPLIT_RE_QWEN2 if pre == "qwen2" else _SPLIT_RE
     if text.isascii():
-        return _SPLIT_RE.findall(text)
+        return rx.findall(text)
     view = _ABOVE_BMP.sub(_stand_ins, text)       # (the same object back when nothing is above U+FFFF)
     if view is text:
-        return _SPLIT_RE.findall(text)
+        return rx.findall(text)
     pieces, at = [], 0
-    for p in _SPLIT_RE.findall(view):             # (the view's pieces have the text's lengths and places)
+    for p in rx.findall(view):                    # (the view's pieces have the text's lengths and places)
         pieces.append(text[at:at + len(p)])
         at += len(p)
     return pieces
@@ -748,14 +764,14 @@ class Qwen4Tokenizer:
         return out
 
     def _encode_segment(self, fragment: str) -> list[int]:
-        """Raw text (no special tokens) -> ids: the qwen35 split, then each piece through the byte map and the BPE
-        (remembered: a piece always encodes the same)."""
+        """Raw text (no special tokens) -> ids: the qwen35 / qwen2 split, then each piece through the byte map and
+        the BPE (remembered: a piece always encodes the same)."""
         if not fragment:
             return []
         cache = self._cache
         get = cache.get
         out = []
-        for p in _split(fragment):
+        for p in _split(fragment, self.pre):
             ids = get(p)
             if ids is None:
                 ids = self._encode_piece(p)
@@ -938,6 +954,9 @@ def _read_json(path: Path):
 # the Split pattern of a Qwen3.5-family tokenizer.json (llama-vocab.cpp quotes it for LLAMA_VOCAB_PRE_TYPE_QWEN35)
 _QWEN35_HF_PATTERN = (r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}"
                       r"| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+")
+# ... and Qwen2's (QWEN2, Qwen3-Coder-Next): no combining mark class
+_QWEN2_HF_PATTERN = (r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}"
+                     r"| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+")
 
 
 def _hf_split_patterns(node) -> list[str]:
@@ -952,13 +971,17 @@ def _hf_split_patterns(node) -> list[str]:
 
 
 def _hf_pre(tj: dict) -> str | None:
-    """"qwen4" / "qwen35" for a Qwen3.5-family tokenizer.json (with / without ignore_merges), else None."""
+    """"qwen4" / "qwen35" for a Qwen3.5-family tokenizer.json (with / without ignore_merges), "qwen2" for Qwen2's
+    (Qwen3-Coder-Next), else None."""
     model = tj.get("model")
     if not isinstance(model, dict) or model.get("type") != "BPE":
         return None
-    if _QWEN35_HF_PATTERN not in _hf_split_patterns(tj.get("pre_tokenizer")):
-        return None
-    return "qwen4" if model.get("ignore_merges") else "qwen35"
+    patterns = _hf_split_patterns(tj.get("pre_tokenizer"))
+    if _QWEN35_HF_PATTERN in patterns:
+        return "qwen4" if model.get("ignore_merges") else "qwen35"
+    if _QWEN2_HF_PATTERN in patterns:
+        return "qwen2"
+    return None
 
 
 def _looks_special(text: str) -> bool:

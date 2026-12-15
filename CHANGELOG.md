@@ -4,6 +4,24 @@ Every release is on GitHub (Releases) with these notes; every published change m
 page's Settings › About and updates (About > Update before the redesign; from v1.0.18), or `git pull`, then `./setup.sh` (Windows: `START-MAYA.bat`) - it recompiles
 only what changed and starts; the model is not downloaded again.
 
+## Unreleased
+
+### Qwen3-Coder-Next (`qwen3next`, `maya-qwen4moe`)
+- **New model — Qwen3-Coder-Next (80B total, ~3B active, 48 layers, 512 routed experts, 10 a token):** runs on the
+  shared `maya-qwen4moe` engine as its own family `qwen3next` (no MTP block, no PLE/engram table, no QSA indexer, no
+  vision, no refusal-direction file): unsloth's 22 UD GGUF quants read in place from a pinned manifest
+  (`tools/qwen4/qwen3next_download.json`, revision `ce09c67b`), with prompt-lookup drafting (`lookup_policy:
+  copy_edit`), F16 KV cache by default (Q8 option), 8K-256K context choices (128K default), and the shared expert
+  placement/profile (learned beside the calibration store, capped at 1M picks by default).
+- **Setup, menu and Models page:** `--model qwen3-coder-next-<quant>` / `--model qwen3-coder-next` /
+  `--qwen3next-quant` / `--model-dir`; a model-list row, quant picker and download flow in setup; 22 download rows
+  under **Qwen3-Coder-Next** on the Models page with its own settings sheet; `--check --model qwen3-coder-next...`;
+  configs `maya-qwen3-coder-next-<quant>.json` and API id `qwen3-coder-next`.
+- **Tokenizer:** `serve/qwen4_tokenizer.py` adds the Qwen2 pre-tokenizer (`pre "qwen2"`, Qwen3-Coder-Next's), with
+  parity against `llama-tokenize`; the server and setup load `qwen4` / `qwen2` packs.
+- Documentation: [docs/QWEN3NEXT.md](docs/QWEN3NEXT.md), corrected key-head mapping in
+  [docs/qwen3next/SPEC.md](docs/qwen3next/SPEC.md), and updates to SETUP, MODELS, SETTINGS, README and LICENSES.
+
 ## v1.2.16 - 2026-12-13
 
 Hotfix for **Qwen4-35B-A3B** (`maya-qwen4moe`) on multi-GPU PCIe setups with ACS/IOMMU enabled (#1712 by @tenkun0317, fixes #1710).

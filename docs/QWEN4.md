@@ -4,7 +4,8 @@
 Apache-2.0) runs on its own engine, `maya-qwen4moe` (`src/qwen4moe/`), written from scratch for this model:
 llama.cpp's PR #33626 at commit `c1ba741d` is its specification, and [qwen4moe/SPEC.md](qwen4moe/SPEC.md) gives the
 maths in our words. It reads Maya's recommended FITQ 4.0 bpw quant ([qwen4moe/FITQ.md](qwen4moe/FITQ.md)) as well as unsloth's and ISTA-DASLab's GGUF quants in place - the files are not converted and no pack is built.
-The engine's own plan and feature list are in [QWEN4MOE_PLAN.md](QWEN4MOE_PLAN.md). Back to the
+The engine's own plan and feature list are in [QWEN4MOE_PLAN.md](QWEN4MOE_PLAN.md). The same engine also runs
+Qwen3-Coder-Next (the plain `qwen3next` architecture): its guide is [QWEN3NEXT.md](QWEN3NEXT.md). Back to the
 [models](MODELS.md).
 
 **Licence:** the engine is under the Project Maya Attribution License 1.0 (SPDX identifier

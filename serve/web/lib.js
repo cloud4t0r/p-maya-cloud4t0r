@@ -153,6 +153,8 @@ export function modelName(id, short) {
   if (ling) return `Ling-${ling[1]}-air`;
   const q4 = String(id || "").match(/^qwen4-(\d+)b-a(\d+)b$/i);   // (Qwen4-35B-A3B: as Qwen writes it)
   if (q4) return `Qwen4-${q4[1]}B-A${q4[2]}B`;
+  if (/^qwen3-coder-next$/i.test(String(id || "").trim()) || /^qwen3next$/i.test(String(id || "").trim()))
+    return "Qwen3-Coder-Next";
   return String(id || "").split(/[-_\s]+/).filter(Boolean).map((w) => {
     const lw = w.toLowerCase(), m = lw.match(/^([a-z]+)(\d.*)$/);
     if (NAME_WORDS[lw]) return NAME_WORDS[lw];

@@ -60,7 +60,7 @@ def _offered(fam: str, key: str, backend: str, ccs: list) -> bool:
     (docs/QWEN4MOE_PLAN.md, decision 2)."""
     if backend == "metal":
         return False
-    if fam == Q.QWEN4:                                 # (maya-qwen4moe: CUDA, HIP and SYCL; not on the Mac)
+    if fam in (Q.QWEN4, Q.QWEN3NEXT):                  # (maya-qwen4moe: CUDA, HIP and SYCL; not on the Mac)
         return (sys.platform.startswith("linux") or sys.platform == "win32") and \
             (backend in ("hip", "intel") or not ccs or max(ccs) >= QWEN4_MIN_CC)
     if backend == "intel":                             # (the Intel backend: Qwen4, Inkling-2-Mini, Hy4, GLM Maya-XS)
@@ -91,6 +91,10 @@ def _note(fam: str, key: str, backend: str) -> str:
             out.append("FITQ format: its MTP layer and n-gram table are in the one model file")
         out.append(f"{Q.qwen4_bits(key):.2f} bits a weight in its experts" +
                    ("" if _qwen4_pictures(backend) else "; text only") + "; one answer at a time" +
+                   ("; computed on the CPU for now (its GPU kernels are on the way)" if _qwen4_on_cpu(backend) else
+                    "; an experiment on Intel GPUs for now (plain decoding)" if backend == "intel" else ""))
+    elif fam == Q.QWEN3NEXT:                           # (unsloth's UD GGUF of Qwen3-Coder-Next, read in place)
+        out.append("80B with 3B active a token; text only; prompt-lookup drafting; one answer at a time" +
                    ("; computed on the CPU for now (its GPU kernels are on the way)" if _qwen4_on_cpu(backend) else
                     "; an experiment on Intel GPUs for now (plain decoding)" if backend == "intel" else ""))
     return "; ".join(out)
@@ -196,8 +200,9 @@ def catalog(root: Path, glm_sizes: dict | None = None, cfg: dict | None = None, 
     # Qwen4-35B-A3B (maya-qwen4moe): unsloth's and ISTA-DASLab's quants the download manifest lists, once the setup
     # sets the model up - by their makers, under "Other quants" (none is Maya's own, Q.QWEN4_QUANTS)
     q4 = _qwen4_downloads() if _offered(Q.QWEN4, "", backend, ccs) else {}
+    q3 = _qwen3next_downloads() if _offered(Q.QWEN3NEXT, "", backend, ccs) else {}
     out = []
-    for fam, key, _tier, ident in (*Q.QUANTS, *Q.QWEN4_QUANTS):
+    for fam, key, _tier, ident in (*Q.QUANTS, *Q.QWEN4_QUANTS, *Q.QWEN3NEXT_QUANTS):
         if fam == Q.QWEN4:                             # (not listed by the manifest, or no setup for it yet: no row)
             if key in q4:
                 row = {"id": ident, "family": fam, "name": Q.shown(fam, key), "group": "other",
@@ -211,6 +216,12 @@ def catalog(root: Path, glm_sizes: dict | None = None, cfg: dict | None = None, 
                     out.insert(0, row)
                 else:
                     out.append(row)
+            continue
+        if fam == Q.QWEN3NEXT:
+            if key in q3:
+                out.append({"id": ident, "family": fam, "name": Q.shown(fam, key), "group": "other", "by": "unsloth",
+                            "note": _note(fam, key, backend), "installed": (fam, key) in have,
+                            "size_gb": round(float(q3[key]["download_gb"]), 1) if q3[key].get("download_gb") else None})
             continue
         if fam == "ling":                              # (a size not uploaded, or not made yet: no row)
             if key in ling:
@@ -300,6 +311,24 @@ def _qwen4_downloads() -> dict:
         if not callable(getattr(maya, "set_up_qwen4moe", None)):
             return {}
         import qwen4moe_setup as S                     # (tools/: the manifest's one reader)
+        man = S.load_manifest()
+        if not S.published(man):
+            return {}
+        return {n.lower(): {"name": n, "download_gb": S.download_gb(man, n)} for n in S.listed(man)}
+    except (Exception, SystemExit):  # noqa: BLE001 - the setup or its manifest not readable: not offered
+        return {}
+
+
+def _qwen3next_downloads() -> dict:
+    """Qwen3-Coder-Next's downloads, by the setup's key ("ud-q4_k_xl"): the quants whose files the manifest
+    (maya_quants.QWEN3NEXT_MANIFEST) pins at a published commit, each with the GB of its files - read by the setup's
+    own reader (tools/qwen3next_setup.py); none until maya.py sets the model up."""
+    try:
+        sys.path.insert(0, str(ROOT))
+        import maya                                    # (the setup; nothing runs on import)
+        if not callable(getattr(maya, "set_up_qwen3next", None)):
+            return {}
+        import qwen3next_setup as S                    # (tools/: the manifest's one reader)
         man = S.load_manifest()
         if not S.published(man):
             return {}

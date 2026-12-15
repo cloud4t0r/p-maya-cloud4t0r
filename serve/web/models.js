@@ -60,11 +60,13 @@ function saidDeleted(x) {
 // (m.shown: the server's own name for a model whose API id does not say it all - GLM-5.3 (744B); others: from the id)
 const shownOf = (m) => m.shown || modelName(m.model);
 const titleOf = (m) => `${shownOf(m)} ${m.quant}`;
-const DRAFTS = {auto: "auto", mtp: "MTP", dflash2: "DFlash2", dspark: "DSpark", dfly2: "DFly2", none: "off"};
+const DRAFTS = {auto: "auto", mtp: "MTP", lookup: "lookup", dflash2: "DFlash2", dspark: "DSpark", dfly2: "DFly2", none: "off"};
 const size = (b) => (b >= 1e8 ? `${fmt(b / 1e9, b < 1e10 ? 1 : 0)} GB` : null);
-// where a model computes, as its card and Details say it: Qwen4-35B-A3B's engine by its command (qwen4moeBackend), the
-// others by the setup's backend
-export const backendOf = (m) => (m.family === "qwen4moe" ? qwen4moeBackend(m.command && m.command.args)
+// (the families maya-qwen4moe runs: Qwen4-35B-A3B and Qwen3-Coder-Next)
+const isQ4Moe = (fam) => fam === "qwen4moe" || fam === "qwen3next";
+// where a model computes, as its card and Details say it: Qwen4-35B-A3B / Qwen3-Coder-Next's engine by its command
+// (qwen4moeBackend), the others by the setup's backend
+export const backendOf = (m) => (isQ4Moe(m.family) ? qwen4moeBackend(m.command && m.command.args)
   : m.backend === "hip" ? "HIP" : m.backend === "intel" ? "Intel Arc (SYCL)" : m.backend === "metal" ? "Metal" : "CUDA");
 const setUpOn = (w) => {
   const d = w ? new Date(String(w).replace(" ", "T")) : null;
@@ -363,7 +365,7 @@ function fieldsOf(m, d) {
       : glm ? "This model was set up without its image encoder: the setup adds it." : "This pack has no vision tower."}>
     <${Switch} label="Images" on=${d.images} disabled=${!m.choices.images && !d.images} onChange=${(v) => setDraft({images: v})}/><//>`;
   // (Qwen4-35B-A3B on the CPU: the GPUs are a setting for a build that carries their backend)
-  const gpuHint = m.family === "qwen4moe" && backendOf(m) === "CPU" ? `The GPUs a build that carries their backend will split the model across; none: the engine reads them from the config's --gpus. ${QWEN4MOE_CPU}`
+  const gpuHint = isQ4Moe(m.family) && backendOf(m) === "CPU" ? `The GPUs a build that carries their backend will split the model across; none: the engine reads them from the config's --gpus. ${QWEN4MOE_CPU}`
     : "The engine splits the model across the GPUs picked. At least one.";
   const gpus = html`<${Row} label="GPUs" flag="gpu" changed=${ch("gpus")} hint=${gpuHint}
     below=${html`<div class="mdl-gpus">${(MS.data.gpus || []).map((g) => {
@@ -383,6 +385,7 @@ function fieldsOf(m, d) {
   if (m.family === "ik2") return ik2Fields(m, d, ch);
   if (m.family === "ling") return lingFields(m, d, s, ch, gpus);
   if (m.family === "qwen4moe") return qwen4moeFields(m, d, s, ch, gpus);
+  if (m.family === "qwen3next") return qwen4moeFields(m, d, s, ch, gpus);
   if (glm) {
     const ec = AutoOr({label: "Expert cache", k: "expert_cache", d, dflt: 1200, unit: "experts", subLabel: "Experts in the first GPU's pool"});
     const pf = AutoOr({label: "Prompt chunk", k: "prefill", d, dflt: 8192, unit: "tokens", subLabel: "Tokens a prompt is read in at a time"});
@@ -685,38 +688,53 @@ export function qwen4moeBackend(args) {
   const b = i >= 0 && i + 1 < a.length ? a[i + 1].toLowerCase() : "cpu";
   return {cpu: "CPU", cuda: "CUDA", hip: "HIP", sycl: "SYCL"}[b] || b.toUpperCase();
 }
-export const qwen4moeDraftFlag = (draft) => ({auto: "auto", mtp: "mtp"}[draft] || "off");
-export function qwen4moeDraftOptions(choices, now) {
+export const qwen4moeDraftFlag = (draft, familyName) => familyName === "qwen3next"
+  ? (draft === "lookup" ? "lookup" : "off") : ({auto: "auto", mtp: "mtp"}[draft] || "off");
+export function qwen4moeDraftOptions(choices, now, familyName) {
   const ids = (choices && choices.draft) || [];
+  if (familyName === "qwen3next")
+    return [{id: "lookup", label: "Lookup"}, {id: "none", label: "Off"}]
+      .filter((o) => o.id === "none" || ids.includes(o.id) || o.id === now);
   return [{id: "auto", label: "Auto"}, {id: "mtp", label: "MTP"}, {id: "none", label: "Off"}]
     .filter((o) => o.id === "none" || ids.includes(o.id) || o.id === now);   // (the config's own stays shown)
 }
 function qwen4moeFields(m, d, s, ch, gpus) {
   const cpu = qwen4moeBackend(m.command && m.command.args) === "CPU";
-  // (owner, 4 Dec 2026: int8 / Q8_0 rows are the default cache; F16 stays the option)
-  const kb = {...QWEN4MOE_KV_BYTES, ...(m.qwen4moe_kv_bytes || {})}, kv = d.kv === "f16" ? "f16" : "q8";
+  const q3n = m.family === "qwen3next";
+  // (owner, 4 Dec 2026: int8 / Q8_0 rows are the default cache; F16 stays the option; Qwen3-Coder-Next defaults to F16)
+  const kb = {...(q3n ? {} : QWEN4MOE_KV_BYTES), ...(m.qwen4moe_kv_bytes || {})}, kv = d.kv === "f16" ? "f16" : "q8";
   const mtp = m.choices.draft.includes("mtp");
   const fit = ((m.qwen4moe_fit || {})[kv] || {})[String(d.context)];
+  const draftHint = q3n
+    ? (m.backend === "intel" ? "Intel GPUs decode token by token for now."
+        : "The prompt lookup proposes copies of the conversation for the model to check: the same answers. Lookup is on for copy/edit requests by the copy/edit policy; Off decodes token by token.") +
+      (cpu ? " The CPU backend drafts nothing yet: the choice applies once the engine runs on a GPU." : "")
+    : (mtp ? "The model's own MTP layer drafts a few tokens for the model to check: the same answers. Auto measures once on this PC whether drafting is faster, and keeps the faster. Off decodes token by token."
+        : m.backend === "intel" ? "Intel GPUs decode token by token for now." : "This model file has no MTP layer: it decodes token by token.") +
+      (cpu ? " The CPU backend drafts nothing yet: the choice applies once the engine runs on a GPU." : "");
   return [
     {label: "Model", rows: [
-      contextRow(m, d, ch, cpu ? {host: kb.cpu} : {vram: kb[kv]}, cpu ? [] : ["kv"]),
+      contextRow(m, d, ch, cpu ? (kb.cpu ? {host: kb.cpu} : {}) : {vram: kb[kv]}, cpu ? [] : ["kv"]),
       html`<${Row} label="Fit" hint=${fit && fit.mode_name
         ? `Here the model runs ${fit.mode_name === "unified memory" ? "in unified memory" : "in " + fit.mode_name} mode: ${fit.speed}. It is never too big to offer - where the memory does not hold it, its experts are read from the drive, slower.`
         : "The memory this PC has at the context above; a quant is never refused as too big."}/>`,
-      html`<${Row} label="Drafting" flag=${"--drafting " + qwen4moeDraftFlag(d.draft)} changed=${ch("draft")}
-        hint=${(mtp ? "The model's own MTP layer drafts a few tokens for the model to check: the same answers. Auto measures once on this PC whether drafting is faster, and keeps the faster. Off decodes token by token."
-            : m.backend === "intel" ? "Intel GPUs decode token by token for now." : "This model file has no MTP layer: it decodes token by token.") +
-          (cpu ? " The CPU backend drafts nothing yet: the choice applies once the engine runs on a GPU." : "")}>
-        <${Seg} label="Drafting" value=${d.draft} options=${qwen4moeDraftOptions(m.choices, s.draft)} onChange=${(v) => setDraft({draft: v})}/><//>`,
-      html`<${Row} label="Images" hint="Coming soon: Qwen4-35B-A3B reads text only for now (its vision tower is not in the engine yet)."/>`,
-      html`<${Row} label="Answers at once" hint="Coming soon: Qwen4-35B-A3B answers one request at a time for now."/>`]},
+      html`<${Row} label="Drafting" flag=${"--drafting " + qwen4moeDraftFlag(d.draft, m.family)} changed=${ch("draft")}
+        hint=${draftHint}>
+        <${Seg} label="Drafting" value=${d.draft} options=${qwen4moeDraftOptions(m.choices, s.draft, m.family)} onChange=${(v) => setDraft({draft: v})}/><//>`,
+      html`<${Row} label="Images" hint=${q3n ? "Text only: Qwen3-Coder-Next has no vision tower."
+        : "Coming soon: Qwen4-35B-A3B reads text only for now (its vision tower is not in the engine yet)."}/>`,
+      html`<${Row} label="Answers at once" hint=${q3n ? "Qwen3-Coder-Next answers one request at a time."
+        : "Coming soon: Qwen4-35B-A3B answers one request at a time for now."}/>`]},
     {label: "GPUs and memory", rows: [gpus,
       html`<${Row} label="VRAM kept free" flag="--reserve-gb" changed=${ch("reserve_gb")}
         hint=${"Per GPU, beyond the engine's plan: for the driver, the desktop and other programs. Empty: the engine's own." + (cpu ? ` ${QWEN4MOE_CPU}` : "")}
         warn=${decimal(d.reserve_gb) ? null : "A number of GB, or empty for the default."}>
         <${Dec} label="VRAM kept free" value=${d.reserve_gb} ph="default" unit="GB / GPU" on=${(v) => setDraft({reserve_gb: v})}/><//>`,
       html`<${Row} label="KV cache" flag="--kv" changed=${ch("kv")}
-        hint=${cpu ? `The attention cache's format on a GPU: Q8, the default, or F16. The CPU backend keeps it in RAM at full precision (FP32, ${fmt(kb.cpu)} bytes a context token) whatever this says.`
+        hint=${cpu ? (q3n
+            ? `The attention cache's format on a GPU: F16, its default, or Q8. The CPU backend keeps it in RAM at full precision (FP32) whatever this says.`
+            : `The attention cache's format on a GPU: Q8, the default, or F16. The CPU backend keeps it in RAM at full precision (FP32, ${fmt(kb.cpu)} bytes a context token) whatever this says.`)
+          : q3n ? `F16, the default: about ${fmt(kb.f16)} bytes a context token. Q8: about ${fmt(kb.q8)}, smaller, more VRAM left to the experts.`
           : `Q8, the default (int8 rows): about ${fmt(kb.q8)} bytes a context token. F16: about ${fmt(kb.f16)}, the sharper cache, more VRAM taken from the experts.`}>
         <${Seg} label="KV cache" value=${kv} options=${[{id: "q8", label: "Q8"}, {id: "f16", label: "F16"}]} onChange=${(v) => setDraft({kv: v})}/><//>`]},
     {label: "Speed", rows: [
@@ -1174,20 +1192,28 @@ function Download() {
     <span>The setup's own download: it resumes where it stopped, checks every file's sha256, then builds the pack and writes the model's config, which appears in the list.</span>
     ${MS.catErr ? html`<div class="mdl-warn mdl-warn--err" role="alert">${MS.catErr}</div>` : !C ? html`<span role="status">Reading the catalog…</span>`
       : html`${C.models.filter((c) => c.top).map(row)}
-        ${C.models.filter((c) => !c.top && c.group !== "other" && !qwen4moeRow(c)).map(row)}
-        ${C.models.some((c) => c.group === "other" && !qwen4moeRow(c)) ? html`<b class="mdl-add__group">Other quants</b>
+        ${C.models.filter((c) => !c.top && c.group !== "other" && !isQwen4MoeRow(c)).map(row)}
+        ${C.models.some((c) => c.group === "other" && !isQwen4MoeRow(c)) ? html`<b class="mdl-add__group">Other quants</b>
           <span>Files by other makers that the setup also downloads and runs: the same download, checks and pack.</span>
-          ${C.models.filter((c) => c.group === "other" && !qwen4moeRow(c)).map(row)}` : null}
+          ${C.models.filter((c) => c.group === "other" && !isQwen4MoeRow(c)).map(row)}` : null}
         ${C.models.some((c) => qwen4moeRow(c) && !c.top) ? html`<b class="mdl-add__group">Qwen4-35B-A3B</b>
           <span>${QWEN4MOE_DOWNLOADS}</span>
-          ${C.models.filter((c) => qwen4moeRow(c) && !c.top).map(row)}` : null}`}
+          ${C.models.filter((c) => qwen4moeRow(c) && !c.top).map(row)}` : null}
+        ${C.models.some((c) => qwen3nextRow(c) && !c.top) ? html`<b class="mdl-add__group">Qwen3-Coder-Next</b>
+          <span>${QWEN3NEXT_DOWNLOADS}</span>
+          ${C.models.filter((c) => qwen3nextRow(c) && !c.top).map(row)}` : null}`}
   </section>`;
 }
-// Qwen4-35B-A3B's rows (the catalog's family qwen4moe: unsloth's GGUFs, the ids qwen4-<key> - tools/maya_quants.py
-// QWEN4_QUANTS) under a heading of their own: no pack is built for them, the engine reads the files in place
+// Qwen4-35B-A3B's and Qwen3-Coder-Next's rows (the catalog's families qwen4moe / qwen3next: unsloth's GGUFs, the ids
+// qwen4-<key> / qwen3-coder-next-<key> - tools/maya_quants.py QWEN4_QUANTS / QWEN3NEXT_QUANTS) under headings of their
+// own: no pack is built for them, the engine reads the files in place
 const qwen4moeRow = (c) => c.family === "qwen4moe";
+const qwen3nextRow = (c) => c.family === "qwen3next";
+const isQwen4MoeRow = (c) => qwen4moeRow(c) || qwen3nextRow(c);
 export const QWEN4MOE_DOWNLOADS = "FITQ and GGUF quants (including unsloth's and ISTA-DASLab's): the " +
   "same download and checks, then the engine reads the files in place (no pack). One answer at a time for now.";
+export const QWEN3NEXT_DOWNLOADS = "unsloth's 22 UD GGUF quants: the same download and checks, then the engine " +
+  "reads the files in place (no pack). Text only, no MTP block or n-gram table, one answer at a time.";
 
 // ------------------------------------------------------------------ files no model uses (POST /api/models/leftovers)
 async function deleteLeftover(x) {
@@ -1228,8 +1254,8 @@ function Card({m}) {
   const loading = r && r.why === "switch" && r.file === m.file;
   // (Qwen4-35B-A3B on the CPU: no GPU computes it - its GPUs are kept for later)
   const chips = [["Context", ctxfmt(s.context)], ["Draft", DRAFTS[s.draft] || s.draft],
-                 ["GPUs", m.family === "qwen4moe" && backendOf(m) === "CPU" ? "none (CPU)" : s.gpus.join(", ") || "–"],
-                 ["Images", s.images ? "on" : m.choices.text_only || m.family === "ling" || m.family === "qwen4moe" ? "text only" : "off"], ...(s.parallel > 1 ? [["At once", String(s.parallel)]] : [])];
+                 ["GPUs", isQ4Moe(m.family) && backendOf(m) === "CPU" ? "none (CPU)" : s.gpus.join(", ") || "–"],
+                 ["Images", s.images ? "on" : m.choices.text_only || m.family === "ling" || m.family === "qwen4moe" ? "text only" : m.family === "qwen3next" ? "text only" : "off"], ...(s.parallel > 1 ? [["At once", String(s.parallel)]] : [])];
   const about = [backendOf(m), size(m.size), setUpOn(m.written)].filter(Boolean).join(" · ");
   const why = deleteBlock(m);
   return html`<section class=${`card mdl-card${m.running ? " is-running" : ""}${loading ? " is-loading" : ""}`} aria-label=${titleOf(m)}>

@@ -22,6 +22,9 @@ A config's settings, as the page shows them (None: the engine's own default, or 
   Qwen4-35B-A3B (maya-qwen4moe, its GGUF read in place with --model; it stops at a flag it does not know - only its own
              are written): kv ("f16" | "q8"), draft ("auto" | "mtp" | "none": --drafting, MTP where the GGUF has its
              MTP layer), reserve_gb, prefill_chunk, cpu_threads; text only and one answer at a time for now
+  Qwen3-Coder-Next (the same maya-qwen4moe engine, the plain qwen3next architecture): kv ("f16" | "q8"), draft
+             ("lookup" | "none": the prompt lookup, under the copy/edit policy), reserve_gb, prefill_chunk,
+             cpu_threads; text only, no MTP block or n-gram table, one answer at a time
 apply() writes them back into the config's "args", "env", "gpu" and "vision" - its other keys as they are."""
 from __future__ import annotations
 
@@ -41,6 +44,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import maya_names  # noqa: E402  (tools/) a setting under either of its names
 import maya_quants  # noqa: E402  (tools/) the quants' names users see, and each config's family
 import qwen4moe_setup as Q4S  # noqa: E402  (tools/) Qwen4-35B-A3B's own: its page figures, no family branch here
+import qwen3next_setup as Q3S  # noqa: E402  (tools/) Qwen3-Coder-Next on the same engine
 from serve import glm_dsa_product as G53  # noqa: E402  GLM-5.3 (744B, glm-dsa): what its engine serves today
 
 SWITCH_FILE = ".maya-switch.json"           # the server's note to maya.py: start this config next (a switch)
@@ -61,7 +65,13 @@ CONTEXT_FALLBACK_MAX = 262144   # ... and the largest when the model file does n
 #  longer context has been run end to end on it yet, though Qwen4-35B-A3B is trained for 1,048,576.  Raised as the
 #  long-context runs of docs/QWEN4MOE_PLAN.md (steps 8 and 9) pass)
 CONTEXT_TESTED = {"ds4": 1048576, "mm3": 262144, "hy4": 32768, "hy4-q4": 262144, "ik2": 262144, "ling": 262144,
-                  "qwen4moe": 32768}
+                  "qwen4moe": 32768, "qwen3next": 32768}
+QWEN3NEXT_CONTEXTS = list(Q3S.CONTEXTS)
+
+
+def is_q4moe(fam: str) -> bool:
+    """The families maya-qwen4moe runs: Qwen4-35B-A3B and Qwen3-Coder-Next."""
+    return fam in ("qwen4moe", "qwen3next")
 CONTEXT_TESTED_DEFAULT = 262144
 # Qwen4-35B-A3B (maya-qwen4moe): the contexts offered - the setup's choices (tools/qwen4moe_setup.py CONTEXTS), up to
 # its 1M reach (past CONTEXT_TESTED the page says untested) - its --kv, its settings, and what its engine does not
@@ -73,6 +83,9 @@ QWEN4MOE_OFF = {"parallel": 1, "images": False}
 QWEN4MOE_NOT_YET = {"parallel": "Answers at once: Qwen4-35B-A3B answers one request at a time for now",
                     "images": "Images: Qwen4-35B-A3B reads text only for now (its vision tower is not in the engine "
                               "yet)"}
+QWEN3NEXT_OFF = {"parallel": 1, "images": False}
+QWEN3NEXT_NOT_YET = {"parallel": "Answers at once: Qwen3-Coder-Next answers one request at a time",
+                     "images": "Images: Qwen3-Coder-Next reads text only (the model has no vision tower)"}
 QWEN_KV =("fp16", "int8", "k8v4", "q4_0")                        # the Qwen path's --kv
 MM3_KV = ("bf16", "int8", "fp8", "fp4")                           # maya-mm3 --kv-cache (one format for K and V)
 # files the setup's quant list (tools/maya_quants.py) does not name, by their config's installer key
@@ -191,9 +204,10 @@ def pack_of(cfg: dict) -> Path | None:
     args = cfg.get("args") or []
     p = flag(args, "--glm-pack") or flag(args, "--pack")
     # (Inkling 2 reads --model only, as before; maya-ling and maya-qwen4moe also read their GGUF from --gguf or -m)
-    own_gguf = flag(args, "--model") or (family(cfg) in ("ling", "qwen4moe") and
+    fam = family(cfg)
+    own_gguf = flag(args, "--model") or (fam in ("ling", "qwen4moe", "qwen3next") and
                                          (flag(args, "--gguf") or flag(args, "-m")))
-    if not p and family(cfg) in ("ik2", "ling", "qwen4moe") and own_gguf and cfg.get("tokenizer"):
+    if not p and fam in ("ik2", "ling", "qwen4moe", "qwen3next") and own_gguf and cfg.get("tokenizer"):
         # (maya-ik2 reads its GGUF in place: the setup's folder beside it - the tokenizer and its sources.json - stands
         #  for the pack, in the model's folder; maya-ling's and maya-qwen4moe's the same)
         return Path(str(cfg["tokenizer"])).parent
@@ -336,7 +350,7 @@ def trained_context_of(cfg: dict) -> int | None:
         key, read_it = ("gguf", str(Path(args[args.index("--glm-pack") + 1]).resolve().parent)), trained_context
     elif "--pack" in args[:-1]:
         key, read_it = ("pack", args[args.index("--pack") + 1]), trained_context_ds4
-    elif family(cfg) in ("ling", "qwen4moe") and any(f in args[:-1] for f in ("--gguf", "--model", "-m")):
+    elif family(cfg) in ("ling", "qwen4moe", "qwen3next") and any(f in args[:-1] for f in ("--gguf", "--model", "-m")):
         f = next(f for f in ("--gguf", "--model", "-m") if f in args[:-1])
         gp = Path(args[args.index(f) + 1]).resolve()
         key, read_it = ("gguf", str(gp if gp.is_file() else gp.parent)), trained_context
@@ -451,10 +465,12 @@ def ling_draft_of(args: list) -> str:
     return "none" if how in ("none", "off", "0") else "on"
 
 
-def qwen4moe_draft_of(args: list) -> str:
-    """A Qwen4-35B-A3B config's drafting as the Models page shows it: --drafting auto (maya-qwen4moe's default: its MTP
-    layer where it is worth it), mtp, or off - "none"."""
-    how = flag(args, "--drafting", "auto")
+def qwen4moe_draft_of(args: list, family_name: str = "qwen4moe") -> str:
+    """A maya-qwen4moe config's drafting as the Models page shows it: Qwen4's auto/mtp/none; Qwen3-Coder-Next's
+    lookup (the prompt lookup with the copy/edit policy) or none."""
+    how = flag(args, "--drafting", "lookup" if family_name == "qwen3next" else "auto")
+    if family_name == "qwen3next":
+        return "none" if how in ("off", "none", "0") else "lookup"
     return "none" if how == "off" else "mtp" if how == "mtp" else "auto"
 
 
@@ -494,7 +510,9 @@ _q4_mtp: dict = {}
 def qwen4moe_has_mtp(cfg: dict) -> bool | None:
     """Whether a Qwen4-35B-A3B config's GGUF has its MTP layer - the drafter maya-qwen4moe's --drafting mtp runs (every
     unsloth GGUF has it: nextn_predict_layers 1, blk.40) - by tools/qwen4moe_detect.py's reading of its header; None
-    when that cannot be read (the file not here yet).  Kept per file and its size and time."""
+    when that cannot be read (the file not here yet).  Qwen3-Coder-Next has no MTP block."""
+    if family(cfg) == "qwen3next":
+        return False
     p = qwen4moe_gguf(cfg)
     try:
         st = p.stat() if p is not None else None
@@ -620,6 +638,9 @@ def _choices(cfg: dict) -> dict:
     if family(cfg) == "ling":
         args = cfg.get("args") or []
         return {"draft": ["on", "none"], "images": bool(flag(args, "--mmproj")), "kv": ["f16", "q8"]}
+    if family(cfg) == "qwen3next":
+        return {"draft": ["none"] if cfg.get("backend") == "intel" else ["lookup", "none"], "images": False,
+                "kv": list(Q3S.KV_CHOICES)}
     if family(cfg) == "qwen4moe":                      # (pictures: where the setup wrote its vision file)
         # (drafting: auto, MTP or none where its GGUF has the MTP layer - unknown, the file not readable: offered,
         #  the engine says; Intel: plain decoding for now, as GLM's and Inkling's there)
@@ -660,7 +681,7 @@ def settings_of(cfg: dict) -> dict:
     args = cfg.get("args") or []
     env = {str(k): str(v) for k, v in (cfg.get("env") or {}).items()}
     # (maya-ling's and maya-qwen4moe's configs may name the context --ctx; every other model reads --max-context only)
-    ctx_flag = flag(args, "--max-context") or (flag(args, "--ctx") if family(cfg) in ("ling", "qwen4moe") else None)
+    ctx_flag = flag(args, "--max-context") or (flag(args, "--ctx") if family(cfg) in ("ling", "qwen4moe", "qwen3next") else None)
     out = {"context": _int(ctx_flag, 32768), "gpus": gpus_of(cfg), "env": env,
            # (refusal ablation: the default for requests that leave `ablate` out - ablate_default)
            "ablate": ablate_default(cfg)}
@@ -692,14 +713,12 @@ def settings_of(cfg: dict) -> dict:
                    reserve_gb=_float(flag(args, "--reserve-gb")),
                    prefill_chunk=_int(flag(args, "--prefill-chunk")), cpu_threads=_int(flag(args, "--cpu-threads")))
         return out
-    if family(cfg) == "qwen4moe":                      # (maya-qwen4moe's own defaults where the config names none)
-        # (int8 / Q8_0 rows are the default the setup writes - owner, 4 Dec 2026; F16 stays the option.  A config
-        #  without --kv runs the engine's own F16 (src/qwen4moe/q4_main.cpp:258), so the page shows F16 there
-        #  instead of claiming the setup's default - review, 4 Dec 2026)
+    if family(cfg) in ("qwen4moe", "qwen3next"):       # (maya-qwen4moe's own defaults where the config names none)
         kv = str(flag(args, "--kv", "f16")).lower()
         kv = "q8" if kv in ("q8", "q8_0", "int8") else "f16"
-        out.update(images=qwen4moe_pictures(cfg), parallel=1, kv=kv,
-                   draft="none" if cfg.get("backend") == "intel" else qwen4moe_draft_of(args),   # (D3: none there)
+        out.update(images=False if family(cfg) == "qwen3next" else qwen4moe_pictures(cfg), parallel=1, kv=kv,
+                   draft="none" if cfg.get("backend") == "intel" else
+                   qwen4moe_draft_of(args, family(cfg)),
                    reserve_gb=_float(flag(args, "--reserve-gb")), prefill_chunk=_int(flag(args, "--prefill-chunk")),
                    cpu_threads=_int(flag(args, "--cpu-threads")))
         return out
@@ -813,7 +832,7 @@ def apply(cfg: dict, settings: dict) -> dict:
     fam = family(cfg)
     ds4 = fam == "deepseek"
     known = {"minimax": MM3_KEYS, "deepseek": DS4_KEYS, "qwen": QWEN_KEYS, "hy4": HY4_KEYS, "ik2": IK2_KEYS,
-             "ling": LING_KEYS, "qwen4moe": QWEN4MOE_KEYS, "ergo": ERGO_KEYS}.get(fam, GLM_KEYS)
+             "ling": LING_KEYS, "qwen4moe": QWEN4MOE_KEYS, "qwen3next": QWEN4MOE_KEYS, "ergo": ERGO_KEYS}.get(fam, GLM_KEYS)
     known += ("ablate",)
     if fam == "qwen4moe":                              # (Qwen4-35B-A3B: what its engine does not have yet, said)
         off = dict(QWEN4MOE_OFF, images=qwen4moe_pictures(cfg))   # (pictures: on where the config reads them)
@@ -823,6 +842,12 @@ def apply(cfg: dict, settings: dict) -> dict:
         if not_yet:
             raise ValueError(QWEN4MOE_NOT_YET[not_yet[0]])
         known += tuple(QWEN4MOE_NOT_YET)
+    if fam == "qwen3next":
+        not_yet = sorted(k for k in set(settings) & set(QWEN3NEXT_NOT_YET)
+                         if settings[k] not in (None, "") and settings[k] != QWEN3NEXT_OFF.get(k))
+        if not_yet:
+            raise ValueError(QWEN3NEXT_NOT_YET[not_yet[0]])
+        known += tuple(QWEN3NEXT_NOT_YET)
     if fam == "hy4":
         not_yet = sorted(k for k in set(settings) & set(HY4_NOT_YET)
                          if settings[k] not in (None, "") and settings[k] != HY4_OFF.get(k))
@@ -867,7 +892,7 @@ def apply(cfg: dict, settings: dict) -> dict:
     # (at least one, but maya-qwen4moe on a PC with no GPU its build takes: the setup writes gpu: [] for that config -
     #  its empty pick stays empty, and a page save may set the GPUs a build that carries their backend will use)
     if not isinstance(gpus, list) or not all(isinstance(g, int) and not isinstance(g, bool) and 0 <= g < 64
-                                             for g in gpus) or (not gpus and (fam != "qwen4moe" or gpus_of(cfg))):
+                                             for g in gpus) or (not gpus and (not is_q4moe(fam) or gpus_of(cfg))):
         raise ValueError("GPUs: pick at least one")
     if gpus != gpus_of(cfg):
         out["gpu"] = sorted(set(gpus))
@@ -893,9 +918,9 @@ def apply(cfg: dict, settings: dict) -> dict:
     else:
         out.pop("env", None)
 
-    reserve = _num(s, "reserve_mib", 0, 65536, "VRAM kept free") if fam not in ("minimax", "hy4", "ik2", "qwen4moe", "ling") \
-        else None
-    if fam == "qwen4moe":
+    reserve = _num(s, "reserve_mib", 0, 65536, "VRAM kept free") \
+        if fam not in ("minimax", "hy4", "ik2", "qwen4moe", "qwen3next", "ling") else None
+    if fam in ("qwen4moe", "qwen3next"):
         # (maya-qwen4moe: --max-context above; the GPUs - --gpus counts the cards the config picks, in their order, as
         #  maya-hy4's and maya-ling's; the cache's format; drafting where it changes; the VRAM kept free, the prompt
         #  chunk and the CPU threads - empty: the engine's own.  Nothing else: it stops at a flag it does not know)
@@ -905,16 +930,19 @@ def apply(cfg: dict, settings: dict) -> dict:
             args = set_flag(args, "--gpus", ",".join(str(i) for i in range(n))) if n > 1 else drop_flag(args, "--gpus")
         kv = str(s.get("kv") or "f16").lower()         # (no setting: the engine's own F16 - settings_of's figure)
         if kv not in ("f16", "fp16", "q8", "q8_0", "int8"):
-            raise ValueError("KV cache: Q8 (int8, the default) or F16")
+            raise ValueError("KV cache: F16 (the default) or Q8 (int8)" if fam == "qwen3next"
+                             else "KV cache: Q8 (int8, the default) or F16")
         kv = "q8" if kv in ("q8", "q8_0", "int8") else "f16"
         args = set_flag(args, "--kv", kv) if kv == "q8" or "--kv" in args else args
-        shown = "none" if cfg.get("backend") == "intel" else qwen4moe_draft_of(args)   # (as settings_of shows it)
+        shown = "none" if cfg.get("backend") == "intel" else qwen4moe_draft_of(args, fam)   # (as settings_of shows it)
         if "draft" in settings and settings["draft"] != shown:   # (written where it changes)
             if settings["draft"] not in can["draft"]:
                 raise ValueError("Drafting: not on Intel GPUs yet (plain decoding)" if cfg.get("backend") == "intel"
-                                 else "Drafting: this GGUF has no MTP layer" if settings["draft"] == "mtp"
+                                 else "Drafting: this GGUF has no MTP layer" if settings["draft"] == "mtp" and fam == "qwen4moe"
+                                 else "Drafting: lookup (the prompt lookup) or none" if fam == "qwen3next"
                                  else "Drafting: auto, MTP or none")
-            args = set_flag(args, "--drafting", {"auto": "auto", "mtp": "mtp"}.get(settings["draft"], "off"))
+            args = set_flag(args, "--drafting", {"auto": "auto", "mtp": "mtp", "lookup": "lookup"}.get(
+                settings["draft"], "off"))
         v = _dec(s, "reserve_gb", 0, 64, "VRAM kept free")
         args = set_flag(args, "--reserve-gb", f"{v:g}") if v is not None else drop_flag(args, "--reserve-gb")
         for key, name, lo, hi, what in (("prefill_chunk", "--prefill-chunk", 16, 65536, "Prompt chunk"),
@@ -1298,7 +1326,7 @@ def describe(path: Path, running: str | None) -> dict:
     cur = shown_settings(cfg)
     rng = context_range(trained_context_of(cfg), cur.get("context"),
                         {"deepseek": "ds4", "minimax": "mm3", "ik2": "ik2", "ling": "ling", "qwen4moe": "qwen4moe",
-                         "hy4": "hy4-q4" if hy4_plain(cfg) else "hy4"}.get(family(cfg), ""))
+                         "qwen3next": "qwen3next", "hy4": "hy4-q4" if hy4_plain(cfg) else "hy4"}.get(family(cfg), ""))
     hy4_fits = hy4_contexts(cfg) if family(cfg) == "hy4" else []
     ik2 = family(cfg) == "ik2"
     if family(cfg) == "hy4" and not hy4_plain(cfg):
@@ -1373,6 +1401,7 @@ def describe(path: Path, running: str | None) -> dict:
     #  answers nothing for every other family; a unified card's figure is the setup's, not the sysfs carve-out;
     #  owner, 4 Dec 2026)
     own.update(Q4S.page_data(cfg, family(cfg), cur, gpus_of(cfg) or [0], machine_gpus, hy4_ram_gb, apu_gpu_gib))
+    own.update(Q3S.page_data(cfg, family(cfg), cur, gpus_of(cfg) or [0], machine_gpus, hy4_ram_gb, apu_gpu_gib))
     return {**own, "file": path.name, "path": str(path), "model": cfg.get("model_name") or "", "family": family(cfg),
             "quant": quant_label(cfg, path), "backend": cfg.get("backend") or "cuda", "written": inst.get("written"),
             "used": used, "running": running is not None and str(path.resolve()) == str(Path(running).resolve()),
@@ -1382,7 +1411,7 @@ def describe(path: Path, running: str | None) -> dict:
             # (Hy4-Flash: only the contexts that fit this config's cards - hy4_contexts; the slider ends at the largest)
             "contexts": {"deepseek": DS4_CONTEXTS, "minimax": MM3_CONTEXTS, "qwen": QWEN_CONTEXTS,
                          "hy4": hy4_fits, "ik2": IK2F.CONTEXTS, "ling": LING_CONTEXTS,
-                         "qwen4moe": QWEN4MOE_CONTEXTS}.get(family(cfg), CONTEXTS),
+                         "qwen4moe": QWEN4MOE_CONTEXTS, "qwen3next": QWEN3NEXT_CONTEXTS}.get(family(cfg), CONTEXTS),
             # (the Engine settings' Context size slider: the same range as Settings > Model's for this model)
             "context_range": rng}
 
@@ -2083,7 +2112,7 @@ def runs_from(cfg: dict) -> list:
     found += [Path(inst[k]) for k in ("model_dir", "gguf", "gguf_dir") if isinstance(inst.get(k), str) and inst[k]]
     found += [Path(v) for v in (flag(cfg.get("args") or [], "--dflash"), flag(cfg.get("args") or [], "--mtp"),
                                 cfg.get("tokenizer")) if isinstance(v, str) and v]
-    if family(cfg) == "qwen4moe":                      # (Qwen4: the GGUF it reads in place, every part of a split one)
+    if is_q4moe(family(cfg)):                          # (Qwen4 / Qwen3-Coder-Next: the GGUF it reads in place)
         found += qwen4moe_files(cfg)
     found += vision_files(cfg)
     return [r for r in map(_res, found) if r is not None]
@@ -2223,7 +2252,7 @@ def delete_plan(root: Path, path: Path) -> dict:
             held: dict = {}
             # (Qwen4: the files of this quant - another quant's config in the same model folder keeps the folder -
             #  its own folder of the model's where no other config has a file in it, and its calibration file)
-            if family(cfg) == "qwen4moe":
+            if is_q4moe(family(cfg)):
                 q = _res(qwen4moe_gguf(cfg))
                 if q is not None and q.parent != folder and _within(q.parent, folder) and not users(q.parent):
                     add(q.parent, "folder")
@@ -2234,7 +2263,7 @@ def delete_plan(root: Path, path: Path) -> dict:
                     cal = None
                 if cal is not None and cal.is_file() and _within(cal, folder) and not users(cal):
                     add(cal, "calibration")
-            for f in pack_shards(pack) + (qwen4moe_files(cfg) if family(cfg) == "qwen4moe" else []):
+            for f in pack_shards(pack) + (qwen4moe_files(cfg) if is_q4moe(family(cfg)) else []):
                 u = users(f)
                 if u:
                     held.setdefault(tuple(u), []).append(f)
@@ -2276,9 +2305,9 @@ def delete_plan(root: Path, path: Path) -> dict:
             pass
         else:                                           # (its folder: the GGUF files in it, the pack, the encoder)
             try:                                        # (Qwen4's quants each in a folder of the model's: all)
-                found = p.rglob("*") if family(cfg) == "qwen4moe" else p.iterdir()
+                found = p.rglob("*") if is_q4moe(family(cfg)) else p.iterdir()
                 out["gguf"] += sum(1 for e in found if e.suffix.lower() == ".gguf" and e.is_file())
-                out["pack"] = out["pack"] or (pack.is_dir() and (family(cfg) != "qwen4moe" or _within(pack, p)))
+                out["pack"] = out["pack"] or (pack.is_dir() and (not is_q4moe(family(cfg)) or _within(pack, p)))
                 out["vision"] = out["vision"] or any(v is not None and _within(v, p) and v.exists()
                                                      for v in map(_res, vision_files(cfg)))
             except OSError:

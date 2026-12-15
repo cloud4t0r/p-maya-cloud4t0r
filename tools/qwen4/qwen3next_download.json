@@ -1,0 +1,438 @@
+{
+ "_": "Project Maya - qwen3next: unsloth/Qwen3-Coder-Next-GGUF (Qwen/Qwen3-Coder-Next, architecture qwen3next: 80B with 3B active a token, 512 experts and 10 a token, 48 layers, no MTP block) at the pinned revision, for maya-qwen4moe. Sizes and sha256 are the Hugging Face Hub listing at the revision; the setup downloads the GGUF files in place and never converts them.",
+ "name": "Qwen3-Coder-Next",
+ "repo": "unsloth/Qwen3-Coder-Next-GGUF",
+ "revision": "ce09c67b53bc8739eef83fe67b2f5d293c270632",
+ "base_model": "Qwen/Qwen3-Coder-Next",
+ "license": "Apache-2.0",
+ "files": {
+  "Qwen3-Coder-Next-UD-IQ1_M.gguf": [
+   21701693440,
+   "49f43a7d6aa946bf3384ada521735414711bc891d7ccdd41fdf5e359e8db1404"
+  ],
+  "Qwen3-Coder-Next-UD-IQ1_S.gguf": [
+   21508749344,
+   "98c98964d9dbc8aaba3153abe2aca35f6202a867e9e3ba2568b982621815d4ce"
+  ],
+  "Qwen3-Coder-Next-UD-IQ2_M.gguf": [
+   24962293760,
+   "f9d82aaa687a1c50734c0e679e06fe8f6fa175b05676a9069eba633342d2d876"
+  ],
+  "Qwen3-Coder-Next-UD-IQ2_XXS.gguf": [
+   23312490496,
+   "3d1e6849cce81818e39298da4a0405c1794e9058dd942a7722ffeaba208963f7"
+  ],
+  "Qwen3-Coder-Next-UD-IQ3_S.gguf": [
+   29690687488,
+   "fddff90a6e3b9f0aee320a2710024c458cd5f3b07f0b7bdfb33fcf23c08e5389"
+  ],
+  "Qwen3-Coder-Next-UD-IQ3_XXS.gguf": [
+   28482506752,
+   "00a9bf4f9dcb6ef4fb78ef810e6b5dbd13cc604ceb0fa10f56c9ae2529c0ade4"
+  ],
+  "Qwen3-Coder-Next-UD-IQ4_NL.gguf": [
+   39234725888,
+   "c50840516a01a2ebecbe9acb01b6bdcc55806ab34c0ff4cc5a68788c976985c3"
+  ],
+  "Qwen3-Coder-Next-UD-IQ4_XS.gguf": [
+   38429272064,
+   "abf56d7fe8a0a99c15d220c13de4aa57b69cfba6ef4c2a007b56e34d7b40cd11"
+  ],
+  "Qwen3-Coder-Next-UD-Q2_K_XL.gguf": [
+   26760515584,
+   "0d2a9559ca1f30a1fcba6b8c31947f371e43039ca589fbccc567059a1579dc0d"
+  ],
+  "Qwen3-Coder-Next-UD-Q3_K_M.gguf": [
+   35937513472,
+   "23f91c48f41dfed41ca47df54494e724f05a1a72693a17799bee31ce527d4d8f"
+  ],
+  "Qwen3-Coder-Next-UD-Q3_K_S.gguf": [
+   33320267776,
+   "1e641b93edc1222c5637c745c70525181cfcee65be3aa69fe2d5df31c63f0457"
+  ],
+  "Qwen3-Coder-Next-UD-Q3_K_XL.gguf": [
+   36282685440,
+   "91b928f28a2f4b76a0d9147f148311bfe8716ac8e495acc33eb7aace0ad76135"
+  ],
+  "Qwen3-Coder-Next-UD-Q4_K_M.gguf": [
+   49301055488,
+   "3a47167ad1bf9e9a79f233f799588d54f85bc65644e72c19251165823e7ae612"
+  ],
+  "Qwen3-Coder-Next-UD-Q4_K_S.gguf": [
+   46079830016,
+   "beb854e08288f8ed5f790f2eb3d5e8fa3ca36205a282e5d149c15b368292c47b"
+  ],
+  "Qwen3-Coder-Next-UD-Q4_K_XL.gguf": [
+   49608478720,
+   "4bb93f0a0221ef4ff963ca9094df629c8dfdfabc3b4fdd85c1a2e4c0624fce36"
+  ],
+  "Qwen3-Coder-Next-UD-TQ1_0.gguf": [
+   18941835296,
+   "352049921f1dc861bf33fd03f5d2c25a08f248ee808179fe63ce16307357551c"
+  ],
+  "UD-Q5_K_M/Qwen3-Coder-Next-UD-Q5_K_M-00001-of-00003.gguf": [
+   5936288,
+   "cc49a0fde9c28ea8ce9bd4bdf053ca96a25c8c1fe4993a33b5db543a8eaf92eb"
+  ],
+  "UD-Q5_K_M/Qwen3-Coder-Next-UD-Q5_K_M-00002-of-00003.gguf": [
+   49941862624,
+   "9e86604dd42bc56b9f36dfbc0c114bf2b98978d3be58d7347d385eff90bf18a8"
+  ],
+  "UD-Q5_K_M/Qwen3-Coder-Next-UD-Q5_K_M-00003-of-00003.gguf": [
+   9294210016,
+   "aa71e21d3eb34d70e725df65ae84341f2c62e2f0cd19c3222c3b78b6629ff5c2"
+  ],
+  "UD-Q5_K_S/Qwen3-Coder-Next-UD-Q5_K_S-00001-of-00003.gguf": [
+   5936288,
+   "2478e1b917b8af1b2a10edec320a0d0ee7af642740c7170b1015f34cd841267e"
+  ],
+  "UD-Q5_K_S/Qwen3-Coder-Next-UD-Q5_K_S-00002-of-00003.gguf": [
+   49694312640,
+   "9c2def7b3464287586d851f71673a5a547f6fd4fdbe76e3ee433b3e3cab28e6d"
+  ],
+  "UD-Q5_K_S/Qwen3-Coder-Next-UD-Q5_K_S-00003-of-00003.gguf": [
+   6119207904,
+   "04995d7c9d2637c3c6c8f8a8f2ed3566a976492e7462436d0c14399dc9b4da21"
+  ],
+  "UD-Q5_K_XL/Qwen3-Coder-Next-UD-Q5_K_XL-00001-of-00003.gguf": [
+   5936288,
+   "cc49a0fde9c28ea8ce9bd4bdf053ca96a25c8c1fe4993a33b5db543a8eaf92eb"
+  ],
+  "UD-Q5_K_XL/Qwen3-Coder-Next-UD-Q5_K_XL-00002-of-00003.gguf": [
+   49941862624,
+   "9e86604dd42bc56b9f36dfbc0c114bf2b98978d3be58d7347d385eff90bf18a8"
+  ],
+  "UD-Q5_K_XL/Qwen3-Coder-Next-UD-Q5_K_XL-00003-of-00003.gguf": [
+   9593381856,
+   "9c8684d94b94c038a1edbb14ecfe5e0270e61fc73fca5340f5be77a5260a3b5c"
+  ],
+  "UD-Q6_K/Qwen3-Coder-Next-UD-Q6_K-00001-of-00003.gguf": [
+   5936288,
+   "68f03d9c0cc72c3359ed94e2058230a1ff484e6403b842e5db499c12f9157fd6"
+  ],
+  "UD-Q6_K/Qwen3-Coder-Next-UD-Q6_K-00002-of-00003.gguf": [
+   49964843648,
+   "048f963be0031eb9781a99e69425373c476047dbbeeee42f40923314af64803d"
+  ],
+  "UD-Q6_K/Qwen3-Coder-Next-UD-Q6_K-00003-of-00003.gguf": [
+   15818312224,
+   "99b277cae9a934aebecac33351b1142bd1844cb4ebb1ad2791eef66a54d55bd7"
+  ],
+  "UD-Q6_K_XL/Qwen3-Coder-Next-UD-Q6_K_XL-00001-of-00003.gguf": [
+   5936288,
+   "68f03d9c0cc72c3359ed94e2058230a1ff484e6403b842e5db499c12f9157fd6"
+  ],
+  "UD-Q6_K_XL/Qwen3-Coder-Next-UD-Q6_K_XL-00002-of-00003.gguf": [
+   49957125920,
+   "85d82f8962b6b86e0bc61545c163202e463dc0aa51470cda761ef03462c5397f"
+  ],
+  "UD-Q6_K_XL/Qwen3-Coder-Next-UD-Q6_K_XL-00003-of-00003.gguf": [
+   23155707296,
+   "439931934d3d3f64d95daabec1fefe59e94ed7e0561f090053f01bd29b0847a4"
+  ],
+  "UD-Q8_K_XL/Qwen3-Coder-Next-UD-Q8_K_XL-00001-of-00003.gguf": [
+   5936288,
+   "8fceb6409e609f9d4d92658fc926c7fb1dc045d229cf509ef5bbae352867ba41"
+  ],
+  "UD-Q8_K_XL/Qwen3-Coder-Next-UD-Q8_K_XL-00002-of-00003.gguf": [
+   49772613984,
+   "491753e1ed8f20a5b898ae2f47ca58bed2707b56c00a3ec7c0b681b46d953ff8"
+  ],
+  "UD-Q8_K_XL/Qwen3-Coder-Next-UD-Q8_K_XL-00003-of-00003.gguf": [
+   36570196832,
+   "443c72a74c7b97f2e561e9fdc7e322956bdfdee607fdadf066dbc80923ec5c7b"
+  ]
+ },
+ "quants": {
+  "UD-TQ1_0": {
+   "folder": "",
+   "files": {
+    "Qwen3-Coder-Next-UD-TQ1_0.gguf": [
+     18941835296,
+     "352049921f1dc861bf33fd03f5d2c25a08f248ee808179fe63ce16307357551c"
+    ]
+   },
+   "key": "ud-tq1_0",
+   "download_gb": 18.9
+  },
+  "UD-IQ1_S": {
+   "folder": "",
+   "files": {
+    "Qwen3-Coder-Next-UD-IQ1_S.gguf": [
+     21508749344,
+     "98c98964d9dbc8aaba3153abe2aca35f6202a867e9e3ba2568b982621815d4ce"
+    ]
+   },
+   "key": "ud-iq1_s",
+   "download_gb": 21.5
+  },
+  "UD-IQ1_M": {
+   "folder": "",
+   "files": {
+    "Qwen3-Coder-Next-UD-IQ1_M.gguf": [
+     21701693440,
+     "49f43a7d6aa946bf3384ada521735414711bc891d7ccdd41fdf5e359e8db1404"
+    ]
+   },
+   "key": "ud-iq1_m",
+   "download_gb": 21.7
+  },
+  "UD-IQ2_XXS": {
+   "folder": "",
+   "files": {
+    "Qwen3-Coder-Next-UD-IQ2_XXS.gguf": [
+     23312490496,
+     "3d1e6849cce81818e39298da4a0405c1794e9058dd942a7722ffeaba208963f7"
+    ]
+   },
+   "key": "ud-iq2_xxs",
+   "download_gb": 23.3
+  },
+  "UD-IQ2_M": {
+   "folder": "",
+   "files": {
+    "Qwen3-Coder-Next-UD-IQ2_M.gguf": [
+     24962293760,
+     "f9d82aaa687a1c50734c0e679e06fe8f6fa175b05676a9069eba633342d2d876"
+    ]
+   },
+   "key": "ud-iq2_m",
+   "download_gb": 25.0
+  },
+  "UD-Q2_K_XL": {
+   "folder": "",
+   "files": {
+    "Qwen3-Coder-Next-UD-Q2_K_XL.gguf": [
+     26760515584,
+     "0d2a9559ca1f30a1fcba6b8c31947f371e43039ca589fbccc567059a1579dc0d"
+    ]
+   },
+   "key": "ud-q2_k_xl",
+   "download_gb": 26.8
+  },
+  "UD-IQ3_XXS": {
+   "folder": "",
+   "files": {
+    "Qwen3-Coder-Next-UD-IQ3_XXS.gguf": [
+     28482506752,
+     "00a9bf4f9dcb6ef4fb78ef810e6b5dbd13cc604ceb0fa10f56c9ae2529c0ade4"
+    ]
+   },
+   "key": "ud-iq3_xxs",
+   "download_gb": 28.5
+  },
+  "UD-IQ3_S": {
+   "folder": "",
+   "files": {
+    "Qwen3-Coder-Next-UD-IQ3_S.gguf": [
+     29690687488,
+     "fddff90a6e3b9f0aee320a2710024c458cd5f3b07f0b7bdfb33fcf23c08e5389"
+    ]
+   },
+   "key": "ud-iq3_s",
+   "download_gb": 29.7
+  },
+  "UD-Q3_K_S": {
+   "folder": "",
+   "files": {
+    "Qwen3-Coder-Next-UD-Q3_K_S.gguf": [
+     33320267776,
+     "1e641b93edc1222c5637c745c70525181cfcee65be3aa69fe2d5df31c63f0457"
+    ]
+   },
+   "key": "ud-q3_k_s",
+   "download_gb": 33.3
+  },
+  "UD-Q3_K_M": {
+   "folder": "",
+   "files": {
+    "Qwen3-Coder-Next-UD-Q3_K_M.gguf": [
+     35937513472,
+     "23f91c48f41dfed41ca47df54494e724f05a1a72693a17799bee31ce527d4d8f"
+    ]
+   },
+   "key": "ud-q3_k_m",
+   "download_gb": 35.9
+  },
+  "UD-Q3_K_XL": {
+   "folder": "",
+   "files": {
+    "Qwen3-Coder-Next-UD-Q3_K_XL.gguf": [
+     36282685440,
+     "91b928f28a2f4b76a0d9147f148311bfe8716ac8e495acc33eb7aace0ad76135"
+    ]
+   },
+   "key": "ud-q3_k_xl",
+   "download_gb": 36.3
+  },
+  "UD-IQ4_XS": {
+   "folder": "",
+   "files": {
+    "Qwen3-Coder-Next-UD-IQ4_XS.gguf": [
+     38429272064,
+     "abf56d7fe8a0a99c15d220c13de4aa57b69cfba6ef4c2a007b56e34d7b40cd11"
+    ]
+   },
+   "key": "ud-iq4_xs",
+   "download_gb": 38.4
+  },
+  "UD-IQ4_NL": {
+   "folder": "",
+   "files": {
+    "Qwen3-Coder-Next-UD-IQ4_NL.gguf": [
+     39234725888,
+     "c50840516a01a2ebecbe9acb01b6bdcc55806ab34c0ff4cc5a68788c976985c3"
+    ]
+   },
+   "key": "ud-iq4_nl",
+   "download_gb": 39.2
+  },
+  "UD-Q4_K_S": {
+   "folder": "",
+   "files": {
+    "Qwen3-Coder-Next-UD-Q4_K_S.gguf": [
+     46079830016,
+     "beb854e08288f8ed5f790f2eb3d5e8fa3ca36205a282e5d149c15b368292c47b"
+    ]
+   },
+   "key": "ud-q4_k_s",
+   "download_gb": 46.1
+  },
+  "UD-Q4_K_M": {
+   "folder": "",
+   "files": {
+    "Qwen3-Coder-Next-UD-Q4_K_M.gguf": [
+     49301055488,
+     "3a47167ad1bf9e9a79f233f799588d54f85bc65644e72c19251165823e7ae612"
+    ]
+   },
+   "key": "ud-q4_k_m",
+   "download_gb": 49.3
+  },
+  "UD-Q4_K_XL": {
+   "folder": "",
+   "files": {
+    "Qwen3-Coder-Next-UD-Q4_K_XL.gguf": [
+     49608478720,
+     "4bb93f0a0221ef4ff963ca9094df629c8dfdfabc3b4fdd85c1a2e4c0624fce36"
+    ]
+   },
+   "key": "ud-q4_k_xl",
+   "download_gb": 49.6
+  },
+  "UD-Q5_K_S": {
+   "folder": "UD-Q5_K_S",
+   "files": {
+    "Qwen3-Coder-Next-UD-Q5_K_S-00001-of-00003.gguf": [
+     5936288,
+     "2478e1b917b8af1b2a10edec320a0d0ee7af642740c7170b1015f34cd841267e"
+    ],
+    "Qwen3-Coder-Next-UD-Q5_K_S-00002-of-00003.gguf": [
+     49694312640,
+     "9c2def7b3464287586d851f71673a5a547f6fd4fdbe76e3ee433b3e3cab28e6d"
+    ],
+    "Qwen3-Coder-Next-UD-Q5_K_S-00003-of-00003.gguf": [
+     6119207904,
+     "04995d7c9d2637c3c6c8f8a8f2ed3566a976492e7462436d0c14399dc9b4da21"
+    ]
+   },
+   "key": "ud-q5_k_s",
+   "download_gb": 55.8
+  },
+  "UD-Q5_K_M": {
+   "folder": "UD-Q5_K_M",
+   "files": {
+    "Qwen3-Coder-Next-UD-Q5_K_M-00001-of-00003.gguf": [
+     5936288,
+     "cc49a0fde9c28ea8ce9bd4bdf053ca96a25c8c1fe4993a33b5db543a8eaf92eb"
+    ],
+    "Qwen3-Coder-Next-UD-Q5_K_M-00002-of-00003.gguf": [
+     49941862624,
+     "9e86604dd42bc56b9f36dfbc0c114bf2b98978d3be58d7347d385eff90bf18a8"
+    ],
+    "Qwen3-Coder-Next-UD-Q5_K_M-00003-of-00003.gguf": [
+     9294210016,
+     "aa71e21d3eb34d70e725df65ae84341f2c62e2f0cd19c3222c3b78b6629ff5c2"
+    ]
+   },
+   "key": "ud-q5_k_m",
+   "download_gb": 59.2
+  },
+  "UD-Q5_K_XL": {
+   "folder": "UD-Q5_K_XL",
+   "files": {
+    "Qwen3-Coder-Next-UD-Q5_K_XL-00001-of-00003.gguf": [
+     5936288,
+     "cc49a0fde9c28ea8ce9bd4bdf053ca96a25c8c1fe4993a33b5db543a8eaf92eb"
+    ],
+    "Qwen3-Coder-Next-UD-Q5_K_XL-00002-of-00003.gguf": [
+     49941862624,
+     "9e86604dd42bc56b9f36dfbc0c114bf2b98978d3be58d7347d385eff90bf18a8"
+    ],
+    "Qwen3-Coder-Next-UD-Q5_K_XL-00003-of-00003.gguf": [
+     9593381856,
+     "9c8684d94b94c038a1edbb14ecfe5e0270e61fc73fca5340f5be77a5260a3b5c"
+    ]
+   },
+   "key": "ud-q5_k_xl",
+   "download_gb": 59.5
+  },
+  "UD-Q6_K": {
+   "folder": "UD-Q6_K",
+   "files": {
+    "Qwen3-Coder-Next-UD-Q6_K-00001-of-00003.gguf": [
+     5936288,
+     "68f03d9c0cc72c3359ed94e2058230a1ff484e6403b842e5db499c12f9157fd6"
+    ],
+    "Qwen3-Coder-Next-UD-Q6_K-00002-of-00003.gguf": [
+     49964843648,
+     "048f963be0031eb9781a99e69425373c476047dbbeeee42f40923314af64803d"
+    ],
+    "Qwen3-Coder-Next-UD-Q6_K-00003-of-00003.gguf": [
+     15818312224,
+     "99b277cae9a934aebecac33351b1142bd1844cb4ebb1ad2791eef66a54d55bd7"
+    ]
+   },
+   "key": "ud-q6_k",
+   "download_gb": 65.8
+  },
+  "UD-Q6_K_XL": {
+   "folder": "UD-Q6_K_XL",
+   "files": {
+    "Qwen3-Coder-Next-UD-Q6_K_XL-00001-of-00003.gguf": [
+     5936288,
+     "68f03d9c0cc72c3359ed94e2058230a1ff484e6403b842e5db499c12f9157fd6"
+    ],
+    "Qwen3-Coder-Next-UD-Q6_K_XL-00002-of-00003.gguf": [
+     49957125920,
+     "85d82f8962b6b86e0bc61545c163202e463dc0aa51470cda761ef03462c5397f"
+    ],
+    "Qwen3-Coder-Next-UD-Q6_K_XL-00003-of-00003.gguf": [
+     23155707296,
+     "439931934d3d3f64d95daabec1fefe59e94ed7e0561f090053f01bd29b0847a4"
+    ]
+   },
+   "key": "ud-q6_k_xl",
+   "download_gb": 73.1
+  },
+  "UD-Q8_K_XL": {
+   "folder": "UD-Q8_K_XL",
+   "files": {
+    "Qwen3-Coder-Next-UD-Q8_K_XL-00001-of-00003.gguf": [
+     5936288,
+     "8fceb6409e609f9d4d92658fc926c7fb1dc045d229cf509ef5bbae352867ba41"
+    ],
+    "Qwen3-Coder-Next-UD-Q8_K_XL-00002-of-00003.gguf": [
+     49772613984,
+     "491753e1ed8f20a5b898ae2f47ca58bed2707b56c00a3ec7c0b681b46d953ff8"
+    ],
+    "Qwen3-Coder-Next-UD-Q8_K_XL-00003-of-00003.gguf": [
+     36570196832,
+     "443c72a74c7b97f2e561e9fdc7e322956bdfdee607fdadf066dbc80923ec5c7b"
+    ]
+   },
+   "key": "ud-q8_k_xl",
+   "download_gb": 86.3
+  }
+ }
+}

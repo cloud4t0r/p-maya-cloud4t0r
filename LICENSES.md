@@ -44,8 +44,10 @@ particular:
 
 - `serve/` — the shared server (the dashboard, the OpenAI-compatible API, the engines' glue, the `qwen4*` modules
   included): MIT.
-- `maya.py`, `maya.sh`, `tools/maya_quants.py`, `tools/` generally (except the Qwen4 paths listed above), the
-  scripts and the workflows: MIT.
+- `maya.py`, `maya.sh`, `tools/maya_quants.py`, `tools/` generally (except the Qwen4 paths listed above and the
+  Qwen3-Coder-Next template noted here), the scripts and the workflows: MIT. `tools/qwen3next_setup.py` and
+  `tools/test_setup_qwen3next.py` are MIT; they configure the shared `maya-qwen4moe` engine, whose own paths stay
+  under its licence.
 - `include/`, `src/` outside `src/qwen4moe/` — the other engines: MIT.
 - `ref/` — the vendored llama.cpp reference (MIT, llama.cpp PR 33626 at `c1ba741d`): its own notices.
 
@@ -66,6 +68,9 @@ The model licence files at the root apply to the model files (the weights, the G
 not to Maya's code:
 
 - [LICENSE.qwen4](LICENSE.qwen4) — Qwen4-35B-A3B, Apache License 2.0.
+- [LICENSE.qwen3next](LICENSE.qwen3next) — Qwen3-Coder-Next, Apache License 2.0.
+- `tools/qwen3next/chat_template.jinja` — Qwen3-Coder-Next's chat template from the model's GGUF, Apache License
+  2.0.
 - [LICENSE.qwen-community-1.0](LICENSE.qwen-community-1.0) — the Qwen Community License 1.0.
 - [LICENSE.deepseek-v41](LICENSE.deepseek-v41) — DeepSeek-V4.1-Flash-1017, MIT.
 - [LICENSE.hy4-flash](LICENSE.hy4-flash) — Hy4-Flash, the Tencent Hy License 1.0.

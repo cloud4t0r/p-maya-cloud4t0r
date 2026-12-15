@@ -2737,10 +2737,10 @@ trained_context = models.trained_context            # (the context a model was t
 
 
 def start_trained_context(svc, cfg: dict) -> threading.Thread | None:
-    """Qwen4-35B-A3B's trained context (its GGUF's qwen4exp.context_length, a FITQ file's max_position_embeddings:
-    serve/models.py trained_context_of), read in the background into svc.trained_context - the top of the dashboard's
-    Context size slider; the config's own --max-context and everything else stay as they are.  None: no model file
-    named."""
+    """Qwen4-35B-A3B / Qwen3-Coder-Next's trained context (its GGUF's context_length, a FITQ file's
+    max_position_embeddings: serve/models.py trained_context_of), read in the background into svc.trained_context -
+    the top of the dashboard's Context size slider; the config's own --max-context and everything else stay as they
+    are.  None: no model file named."""
     args = [str(x) for x in cfg.get("args") or []]
     if not any(f in args[:-1] for f in ("--model", "--gguf", "-m")):
         return None
@@ -2767,7 +2767,7 @@ def engine_args(cfg: dict) -> list[str]:
     # (maya-ik2 on two GPUs splits by experts, not layers - its --gpus 2 is in the config's args;
     #  maya-ergo caches its experts across the cards and reads the model in place, so no layer split either)
     gl = gpu_list(cfg)
-    if len(gl) > 1 and models.family(cfg) == "qwen4moe" and cfg.get("backend") not in ("metal", "intel"):
+    if len(gl) > 1 and models.family(cfg) in ("qwen4moe", "qwen3next") and cfg.get("backend") not in ("metal", "intel"):
         # child_env exposes the selected cards via CUDA_VISIBLE_DEVICES / HIP_VISIBLE_DEVICES, so the engine sees
         # runtime ordinals 0..N-1.  Remap legacy configs that stored physical card ids (e.g. --gpus 1,2) and add
         # --gpus when absent.
@@ -2913,7 +2913,7 @@ def qwen4_draft_ids(cfg: dict) -> Path | None:
     try:
         from serve.frontend import ChatTemplate
         from serve.qwen4_tokenizer import load_tokenizer as load_qwen4
-        tok, chat = load_qwen4(tdir), ChatTemplate(tpl)
+        tok, chat = load_qwen4(tdir, pre_types=("qwen4", "qwen2")), ChatTemplate(tpl)
         if tok is None:
             return None   # (not a Qwen4 tokenizer directory: no ids are written for it)
         lines = [",".join(map(str, tok.encode(chat.render([{"role": "user", "content": q}], enable_thinking=False),
@@ -9019,7 +9019,7 @@ def main() -> int:
     q4tok = None
     if (tpath / "vocab.json").exists():                 # Qwen4 (tokenizer.json pre "qwen4"): serve/qwen4_tokenizer.py
         from serve.qwen4_tokenizer import load_tokenizer as load_qwen4_tokenizer
-        q4tok = load_qwen4_tokenizer(tpath)
+        q4tok = load_qwen4_tokenizer(tpath, pre_types=("qwen4", "qwen2"))
     if q4tok is not None:
         tok = q4tok
     elif (tpath / "vocab.json").exists() or (tpath / "tokenizer.json").exists():
@@ -9175,7 +9175,7 @@ def main() -> int:
                   model_name=cfg.get("model_name", "qwen3.8-flash-next"), vision=vision,
                   sampling_defaults=sampling_defaults,
                   fit_max_tokens=a.fit_max_tokens or cfg.get("fit_max_tokens") is True)
-    if models.family(cfg) == "qwen4moe":
+    if models.family(cfg) in ("qwen4moe", "qwen3next"):
         svc.lookup_policy = str(cfg.get("lookup_policy") or "off")
     if cfg:   # (refusal ablation's reason when the model cannot have it: Qwen, the Mac engine - "not available")
         svc.ablate_why = models.ablate_choice(cfg).get("why") or ""
@@ -9251,8 +9251,8 @@ def main() -> int:
         tc_src = target_p if (models.family(cfg) == "ling" and target_p.is_file()) else svc.model_dir
         threading.Thread(target=lambda: setattr(svc, "trained_context", trained_context(tc_src)),
                          daemon=True).start()
-    elif models.family(cfg) == "qwen4moe":              # (Qwen4: the GGUF or FITQ file it reads in place, --model -
-        start_trained_context(svc, cfg)                 #  the slider's top was the fallback before; nothing else moves)
+    elif models.family(cfg) in ("qwen4moe", "qwen3next"):   # (Qwen4 / Qwen3-Coder-Next: the GGUF or FITQ file it reads
+        start_trained_context(svc, cfg)                    #  in place, --model - the slider's top was the fallback before)
     elif "--pack" in args[:-1]:                         # DeepSeek's pack (its ds4.txt), MiniMax's (mm3.txt); its folder
         svc.trained_context = trained_context_ds4(args[args.index("--pack") + 1])
         svc.model_dir = Path(args[args.index("--pack") + 1]).resolve().parent
