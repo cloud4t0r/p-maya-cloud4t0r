@@ -458,12 +458,14 @@ class Download(unittest.TestCase):
         self.assertIn(got[1], maya.MODELS)
         rows = []
         a = SimpleNamespace(model=None, gguf_dir=None, draft=None, model_dir=None, yes=True)
-        with patch.object(maya, "choose", side_effect=lambda t, i, o, d, y, *x: rows.extend(o) or 2), \
+        with patch.object(maya, "choose", side_effect=lambda t, i, o, d, y, *x: rows.extend(o) or next(
+                k for k, r in enumerate(o) if r[0] == "GLM-5.3 (744B)")), \
                 patch.object(maya.S, "gpus", return_value=[]):
-            self.assertEqual(maya.choose_family(a, {}), "glm")                      # (row 3: GLM-5.3 (744B))
+            self.assertEqual(maya.choose_family(a, {}), "glm")                      # (row 4: GLM-5.3 (744B))
         self.assertEqual(a.glm_part, "glm53")
-        self.assertEqual([r[0] for r in rows][:3], ["Qwen4-35B-A3B", "GLM-5.3-Flash", "GLM-5.3 (744B)"])
-        self.assertIn("Maya-XS (170 GB)", rows[2][2])
+        self.assertEqual([r[0] for r in rows][:4],
+                         ["Qwen4-35B-A3B", "Qwen3-Coder-Next", "GLM-5.3-Flash", "GLM-5.3 (744B)"])
+        self.assertIn("Maya-XS (170 GB)", rows[3][2])
 
     def test_the_list(self):
         flash = [q for q in maya.MODELS if q not in maya.MODELS_BY_HAND]
