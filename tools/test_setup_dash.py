@@ -97,7 +97,7 @@ class Boxes(unittest.TestCase):
 
     def test_qwen4moe_tiers(self):   # (maya-qwen4moe: its CPU backend sends no STAT; a GPU one GLM's keys, its own names)
         for eng in ({"engine_kind": "qwen4moe"}, {"engine_kind": "qwen4moe", "backend": "CPU"}):
-            out = text(D.tiers({"engine": eng}, 120), 122)
+            out = text(D.tiers({"engine": eng}, 120), 130)   # (the note is 123 chars: no wrap before "reports no tiers")
             self.assertIn("reports no tiers", out)
             self.assertNotIn("while it writes", out)
         gpu = {"engine_kind": "qwen4moe", "backend": "cuda", "experts": 10240}
