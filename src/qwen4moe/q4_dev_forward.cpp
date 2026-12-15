@@ -818,7 +818,8 @@ struct runner {
         e.n_expert = (int32_t) ne;
         const bool pf = T > 8 && prefill_on(f) && (f.tiers == nullptr || !f.tiers->has_drive()) &&
                         ((e.down.experts == nullptr && e.down.data != nullptr) ||
-                         (e.down.type == q4::T_FITQ && e.down.experts != nullptr));
+                         (e.down.type == q4::T_FITQ && e.down.experts != nullptr) ||
+                         (hp.plain() && e.down.experts != nullptr));
         const bool will_lane = !pf && f.lane != nullptr && f.lane->on && T <= f.lane->t_max && f.tiers != nullptr &&
                                !f.tiers->has_drive() && (f.tiers->profile_out.empty() || f.sel_log) &&
                                (f.fast & q4fast_experts) != 0 && e.gate_up.type == q4::T_FITQ &&
@@ -1799,7 +1800,8 @@ struct runner {
 }  // namespace
 
 bool q4_dev_forward_tables_batched(const q4::model & m) {
-    return m.file().is_fitq();  // (moe(): `e.down.type == q4::T_FITQ && e.down.experts != nullptr` keeps the batched path)
+    // (moe(): `e.down.experts == nullptr && e.down.data != nullptr`, FITQ with its table, or plain with its table)
+    return m.file().is_fitq() || m.hp().plain();
 }
 
 std::vector<uint64_t> q4_dev_forward_bufs(const q4::model & m, int32_t T_cap, int64_t n_ctx, bool mtp,
