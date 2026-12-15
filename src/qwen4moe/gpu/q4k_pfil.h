@@ -96,9 +96,12 @@ Q4_DEV void q4k_pf_gemm(const q4_item & it, unsigned char * lds, const q4a_mm & 
     float *    cs = q4_lds_take<float>(p, 64);
     float *    wr = q4_lds_take<float>(p, 64);
     float *    pt = q4_lds_take<float>(p, NT);
-    const int  rr = 4 * (tid / 16);
-    const int  cc = 4 * (tid % 16);
-    const bool live = cc < ncol;  // a tile of fewer than 64 columns leaves the threads past it out of the products
+    // Threads of one column group sit in the same half-warp as the 16 row groups (tid = 16 * column group +
+    // row group), so a tile of fewer than 64 columns leaves whole warps past the live column groups out of the
+    // products instead of spreading the idle lanes over every warp.
+    const int  rr = 4 * (tid % 16);
+    const int  cc = 4 * (tid / 16);
+    const bool live = cc < ncol;
     q4k_pf_scales<TYPE>(it, a, base, row0, col0, ncol, cs, wr, pt);
     float acc[4][4];
     Q4_UNROLL
