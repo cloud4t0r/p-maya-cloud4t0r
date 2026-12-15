@@ -8,7 +8,7 @@
 //   - Compact 256B-aligned FP16+FP32 chunk scratch (1.82 MiB/chunk for Qwen4 -> 58.25 MiB for 32 chunks / 2,048 tok,
 //     fitting in a single pass inside the 64 MiB w16 scratch with zero extra VRAM).
 //   - PAIR == 2 (when Hv == 2 * Hk): Stage 1 (K/Q quant + K16/Q16 mirror + K*K^T + Q*K^T) runs ONCE per key head
-//     for both value heads (h = kh and h = kh + Hk).
+//     for both value heads (h = kh and h = kh + Hk; h = 2 * kh and 2 * kh + 1 when kh_div, qwen3next).
 //   - wy_state_tc loads pre-quantized Wk16, Q16, Wq16, K16 and Uv16 directly via 128-bit vector loads (zero redundant
 //     per-CTA FP32->FP16 quantization of Wk, Q, Wq, or K; scK folded into Ut in Step 3).
 
@@ -33,8 +33,8 @@ Q4_DEV void q4k_gdn_wy_mat_tc(const q4_item & it, unsigned char * lds, const q4a
     const int  S        = a.S;
     const int  Hk       = a.Hk;
     const int  Hv       = a.Hv;
-    const int  kh       = (PAIR == 2) ? h0 : (h0 % Hk);
-    const bool write_kq = (PAIR == 2) || (h0 < Hk);
+    const int  kh       = (PAIR == 2) ? h0 : q4k_gdn_kh(a, h0);
+    const bool write_kq = (PAIR == 2) || (a.kh_div ? (h0 % (Hv / Hk) == 0) : (h0 < Hk));
     const int  kd       = q4a_gdn_kd(a);
     const int  cd       = q4a_gdn_cd(a);
     const int  tid      = it.tid();
@@ -190,7 +190,7 @@ Q4_DEV void q4k_gdn_wy_mat_tc(const q4_item & it, unsigned char * lds, const q4a
     // Loop over the 1 or 2 value heads sharing this key head
     constexpr int CP = C + 1;
     for (int pi = 0; pi < PAIR; ++pi) {
-        const int                   h  = h0 + pi * Hk;
+        const int                   h  = a.kh_div ? (h0 * (Hv / Hk) + pi) : (h0 + pi * Hk);
         const float *               xv = a.x + (size_t) t0 * cd + 2 * kd + h * S;
         const q4k_gdn_wy_tc_vh_ptrs vp = q4k_gdn_wy_tc_get_vh(wy_raw, c_loc, h, Hk, Hv, S);
 
@@ -351,8 +351,8 @@ Q4_DEV void q4k_gdn_wy_mat_tc(const q4_item & it, unsigned char * lds, const q4a
     const int  S        = a.S;
     const int  Hk       = a.Hk;
     const int  Hv       = a.Hv;
-    const int  kh       = (PAIR == 2) ? h0 : (h0 % Hk);
-    const bool write_kq = (PAIR == 2) || (h0 < Hk);
+    const int  kh       = (PAIR == 2) ? h0 : q4k_gdn_kh(a, h0);
+    const bool write_kq = (PAIR == 2) || (a.kh_div ? (h0 % (Hv / Hk) == 0) : (h0 < Hk));
     const int  kd       = q4a_gdn_kd(a);
     const int  cd       = q4a_gdn_cd(a);
     const int  tid      = it.tid();
@@ -523,7 +523,7 @@ Q4_DEV void q4k_gdn_wy_mat_tc(const q4_item & it, unsigned char * lds, const q4a
 
     constexpr int CP = C + 1;
     for (int pi = 0; pi < PAIR; ++pi) {
-        const int                   h  = h0 + pi * Hk;
+        const int                   h  = a.kh_div ? (h0 * (Hv / Hk) + pi) : (h0 + pi * Hk);
         const float *               xv = a.x + (size_t) t0 * cd + 2 * kd + h * S;
         const q4k_gdn_wy_tc_vh_ptrs vp = q4k_gdn_wy_tc_get_vh(wy_raw, c_loc, h, Hk, Hv, S);
 
@@ -690,8 +690,8 @@ Q4_DEV void q4k_gdn_wy_mat_tc(const q4_item & it, unsigned char * lds, const q4a
     const int  S        = a.S;
     const int  Hk       = a.Hk;
     const int  Hv       = a.Hv;
-    const int  kh       = (PAIR == 2) ? h0 : (h0 % Hk);
-    const bool write_kq = (PAIR == 2) || (h0 < Hk);
+    const int  kh       = (PAIR == 2) ? h0 : q4k_gdn_kh(a, h0);
+    const bool write_kq = (PAIR == 2) || (a.kh_div ? (h0 % (Hv / Hk) == 0) : (h0 < Hk));
     const int  kd       = q4a_gdn_kd(a);
     const int  cd       = q4a_gdn_cd(a);
     const int  tid      = it.tid();
@@ -835,7 +835,7 @@ Q4_DEV void q4k_gdn_wy_mat_tc(const q4_item & it, unsigned char * lds, const q4a
 
     constexpr int CP = C + 1;
     for (int pi = 0; pi < PAIR; ++pi) {
-        const int                   h  = h0 + pi * Hk;
+        const int                   h  = a.kh_div ? (h0 * (Hv / Hk) + pi) : (h0 + pi * Hk);
         const float *               xv = a.x + (size_t) t0 * cd + 2 * kd + h * S;
         const q4k_gdn_wy_tc_vh_ptrs vp = q4k_gdn_wy_tc_get_vh(wy_raw, c_loc, h, Hk, Hv, S);
 
@@ -982,7 +982,7 @@ Q4_DEV void q4k_gdn_wy_state_tc(const q4_item & it, unsigned char * lds, const q
     const int h      = it.by();
     const int Hk     = a.Hk;
     const int Hv     = a.Hv;
-    const int kh     = h % Hk;
+    const int kh     = q4k_gdn_kh(a, h);
     const int vd     = q4a_gdn_vd(a);
     const int tid    = it.tid();
     const int warp   = tid >> 5;
@@ -1362,7 +1362,7 @@ Q4_DEV void q4k_gdn_wy_state_tc(const q4_item & it, unsigned char * lds, const q
     const int h      = it.by();
     const int Hk     = a.Hk;
     const int Hv     = a.Hv;
-    const int kh     = h % Hk;
+    const int kh     = q4k_gdn_kh(a, h);
     const int vd     = q4a_gdn_vd(a);
     const int tid    = it.tid();
     const int warp   = tid >> 5;
@@ -1672,7 +1672,7 @@ Q4_DEV void q4k_gdn_wy_state_tc(const q4_item & it, unsigned char * lds, const q
     const int h      = it.by();
     const int Hk     = a.Hk;
     const int Hv     = a.Hv;
-    const int kh     = h % Hk;
+    const int kh     = q4k_gdn_kh(a, h);
     const int vd     = q4a_gdn_vd(a);
     const int tid    = it.tid();
     const int warp   = q4_warp_id(it);

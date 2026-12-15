@@ -354,9 +354,6 @@ class dev_backend final : public q4::backend {
             fast = (uint32_t) std::strtoul(e, nullptr, 0);
         }
         fast_mask_ = opt.repeatable ? 0u : fast;
-        if (hp.plain() && fb_ != nullptr) {
-            fb_->set_gemmtc(false);   // the tensor-core prompt GEMM bodies do not give qwen3next's shapes the right bits yet
-        }
         prefill_   = opt.prefill;
         if (const char * e = std::getenv("MAYA_Q4_GPU_PREFILL")) {
             prefill_ = std::atoi(e);

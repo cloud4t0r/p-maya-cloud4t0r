@@ -197,6 +197,9 @@ bool q4g_gdn_wy_tc_supported(const q4a_gdn & a, bool kernels2) {
     if (!q4k_gdn_wy_s_ok(a.S) || a.seq.T_cap <= 8 || a.st.win != nullptr || a.Hv > 65535) {
         return false;
     }
+    if (a.kh_div && a.Hv != a.Hk && a.Hv != 2 * a.Hk) {
+        return false;  // PAIR=1 shares a key head's KQ across CTAs when Hv / Hk > 1
+    }
     static q4g_cuda_cap_cache c_mat1;
     static q4g_cuda_cap_cache c_mat2;
     static q4g_cuda_cap_cache c_state;
@@ -216,6 +219,9 @@ bool q4g_gdn_wy_tc_supported(const q4a_gdn & a, bool kernels2) {
     (void) kernels2;
     if (!q4k_gdn_wy_s_ok(a.S) || a.seq.T_cap <= 8 || a.st.win != nullptr || a.Hv > 65535) {
         return false;
+    }
+    if (a.kh_div && a.Hv != a.Hk && a.Hv != 2 * a.Hk) {
+        return false;  // PAIR=1 shares a key head's KQ across CTAs when Hv / Hk > 1
     }
     int               dev = 0;
     q4g_device_prop_t p{};
