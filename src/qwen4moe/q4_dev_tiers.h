@@ -354,6 +354,8 @@ class q4_expert_tiers {
     uint64_t                              calls_ = 0, lookups_ = 0, hits_ = 0;
     int                                   threads_ = 1;
     std::vector<uint64_t>                 counts_;
+    std::vector<uint64_t>                 prior_counts_;  // the profile this start seeded from, before the fade
+    uint64_t                              added_picks_ = 0;  // picks counted this session
     // spare VRAM
     struct spare_block {
         int                   dev = 0, group = 0;

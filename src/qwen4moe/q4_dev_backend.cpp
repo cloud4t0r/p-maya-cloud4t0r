@@ -4241,6 +4241,45 @@ class dev_backend final : public q4::backend {
 
     }
 
+    void finish_use_step(uint64_t v0, uint64_t o0) {
+        use_win_[0] += tiers_->picks_vram() - v0;
+        use_win_[1] += tiers_->picks_other() - o0;
+        // old use fades: the recent counts are halved every sixteen turns of a layer's experts through its picks
+        const int64_t  k0    = m_.hp().n_expert_used.empty() ? 1 : m_.hp().n_expert_used[0];
+        const uint64_t every = (uint64_t) std::max<int64_t>(1, (int64_t) m_.hp().n_expert / std::max<int64_t>(k0, 1)) * 16;
+        ++use_steps_;
+        // MAYA_Q4_GPU_RAM_EXPERTS_STATS=2: the share of the last 64 counted steps, as the model runs
+        if (use_steps_ % 64 == 0) {
+            if (const char * e = std::getenv("MAYA_Q4_GPU_RAM_EXPERTS_STATS"); e != nullptr && std::atoi(e) >= 2) {
+                std::fprintf(stderr,
+                             "maya-qwen4moe: expert picks, steps %llu to %llu: %.1f%% served from VRAM, %llu swaps so far\n",
+                             (unsigned long long) (use_steps_ - 63), (unsigned long long) use_steps_,
+                             use_win_[0] + use_win_[1] > 0
+                                 ? 100.0 * (double) use_win_[0] / (double) (use_win_[0] + use_win_[1])
+                                 : 100.0,
+                             (unsigned long long) tiers_->swaps());
+            }
+            use_win_[0] = use_win_[1] = 0;
+        }
+        // whether the swaps pay, every two turns of a layer's experts through its picks
+        if (use_steps_ % std::max<uint64_t>(1, every / 8) == 0) {
+            tiers_->judge();
+        }
+        if (use_steps_ % every == 0) {
+            tiers_->cool();
+        }
+        // The profile is also written while the model runs (an engine that is stopped from outside never closes its
+        // tiers): after the first fade period, then each time the counted steps have doubled since the last write.
+        if (!tiers_->profile_out.empty() && use_steps_ >= std::max<uint64_t>(every, 2 * profile_at_)) {
+            profile_at_ = use_steps_;
+            std::string why;
+            if (!tiers_->profile_save(&why)) {
+                std::fprintf(stderr, "maya-qwen4moe: WARNING: the expert use profile was not written: %s\n", why.c_str());
+                tiers_->profile_out.clear();
+            }
+        }
+    }
+
     // T: the step's inputs; step: the seconds it took (queued work and the read of its results)
     void use_step(int64_t T, double step, bool sel_pre_copied = false) {
         if (!swap_on_ || !tiers_ || tiers_->n_ram() == 0 || use_paused_) {
@@ -4393,43 +4432,7 @@ class dev_backend final : public q4::backend {
                 budget -= std::chrono::duration<double>(clk::now() - t0).count();
             }
         }
-        use_win_[0] += tiers_->picks_vram() - v0;
-        use_win_[1] += tiers_->picks_other() - o0;
-        // old use fades: the recent counts are halved every sixteen turns of a layer's experts through its picks
-        const uint64_t every = (uint64_t) std::max<int64_t>(1, (int64_t) hp.n_expert / std::max<int64_t>(k0, 1)) * 16;
-        ++use_steps_;
-        // MAYA_Q4_GPU_RAM_EXPERTS_STATS=2: the share of the last 64 counted steps, as the model runs
-        if (use_steps_ % 64 == 0) {
-            if (const char * e = std::getenv("MAYA_Q4_GPU_RAM_EXPERTS_STATS"); e != nullptr && std::atoi(e) >= 2) {
-                std::fprintf(stderr,
-                             "maya-qwen4moe: expert picks, steps %llu to %llu: %.1f%% served from VRAM, %llu swaps so far\n",
-                             (unsigned long long) (use_steps_ - 63), (unsigned long long) use_steps_,
-                             use_win_[0] + use_win_[1] > 0
-                                 ? 100.0 * (double) use_win_[0] / (double) (use_win_[0] + use_win_[1])
-                                 : 100.0,
-                             (unsigned long long) tiers_->swaps());
-            }
-            use_win_[0] = use_win_[1] = 0;
-        }
-        // whether the swaps pay, every two turns of a layer's experts through its picks
-        if (use_steps_ % std::max<uint64_t>(1, every / 8) == 0) {
-            tiers_->judge();
-        }
-        if (use_steps_ % every == 0) {
-            tiers_->cool();
-        }
-        // The profile is also written while the model runs (an engine that is stopped from outside never closes its
-        // tiers): after the first fade period, then each time the counted steps have doubled since the last write.
-        // At most half of a session's counting is lost that way, the same half every start fades the profile by, and
-        // a session of any length writes it a handful of times.
-        if (!tiers_->profile_out.empty() && use_steps_ >= std::max<uint64_t>(every, 2 * profile_at_)) {
-            profile_at_ = use_steps_;
-            std::string why;
-            if (!tiers_->profile_save(&why)) {
-                std::fprintf(stderr, "maya-qwen4moe: WARNING: the expert use profile was not written: %s\n", why.c_str());
-                tiers_->profile_out.clear();
-            }
-        }
+        finish_use_step(v0, o0);
     }
 
     // Fast single-layer use_step for MTP draft steps on WSL2 SYCL where sel_pin_ already holds layer n_layer's picks.
@@ -5451,6 +5454,58 @@ class dev_backend final : public q4::backend {
         std::mutex           mu;
         std::condition_variable cv;
 
+        // Placement-by-use accounting for pipelined prompt chunks: each chunk's per-layer routing counts are copied
+        // to a pinned host buffer per pipeline slot and device after the chunk's forward, before the next chunk can
+        // overwrite the selection log, and accounted when the slot retires.
+        const int64_t  ne       = (int64_t) m_.hp().n_expert;
+        const int64_t  sel_rows = q4_dev_forward_sel_rows_ints(m_);
+        const uint32_t n_lay    = m_.hp().n_layer_all;
+        const bool     count_on = swap_on_ && tiers_ && tiers_->n_ram() > 0 && !use_paused_;
+        std::vector<std::vector<int32_t *>> count_host;
+        if (count_on) {
+            count_host.assign((size_t) P, std::vector<int32_t *>((size_t) N, nullptr));
+            try {
+                for (int s = 0; s < P; ++s) {
+                    for (int d = 0; d < N; ++d) {
+                        const dev_part & pt = parts_[(size_t) d];
+                        const int        nl = pt.il1 - pt.il0;
+                        if (pt.il0 < 0 || nl <= 0 || (uint32_t) pt.il1 > n_lay) {
+                            continue;
+                        }
+                        count_host[(size_t) s][(size_t) d] = static_cast<int32_t *>(ops_->alloc(
+                            d, (size_t) nl * (size_t) ne * sizeof(int32_t), q4_mem::host_pinned));
+                    }
+                }
+            } catch (...) {
+                for (int s = 0; s < P; ++s) {
+                    for (int d = 0; d < N; ++d) {
+                        if (count_host[(size_t) s][(size_t) d] != nullptr) {
+                            try {
+                                ops_->release(d, count_host[(size_t) s][(size_t) d], q4_mem::host_pinned);
+                            } catch (...) {
+                            }
+                        }
+                    }
+                }
+                count_host.clear();
+            }
+        }
+        auto copy_chunk_counts = [&](const dev_part & pt, int d, int s) {
+            if (count_host.empty()) {
+                return;
+            }
+            int32_t * dst = count_host[(size_t) s][(size_t) d];
+            if (dst == nullptr) {
+                return;
+            }
+            const int nl = pt.il1 - pt.il0;
+            if (pt.il0 < 0 || nl <= 0 || (uint32_t) pt.il1 > n_lay) {
+                return;
+            }
+            const int32_t * src = q4_dev_forward_sel_log(pt.f) + sel_rows + (int64_t) pt.il0 * ne;
+            ops_->copy(pt.L, dst, src, (size_t) nl * (size_t) ne * sizeof(int32_t));
+        };
+
         auto record_err = [&](std::exception_ptr ep) {
             std::lock_guard<std::mutex> lk(mu);
             if (!first_err) {
@@ -5477,6 +5532,29 @@ class dev_backend final : public q4::backend {
             done += t_done;
             counters_.inputs += (uint64_t) t_done;
             res.n_done = done;
+            if (!count_host.empty() && t_done > q4_sel_log_rows) {
+                uint64_t v0 = tiers_->picks_vram(), o0 = tiers_->picks_other();
+                bool     any = false;
+                for (int d = 0; d < N; ++d) {
+                    const int32_t * buf = count_host[(size_t) s][(size_t) d];
+                    if (buf == nullptr) {
+                        continue;
+                    }
+                    const dev_part & pt = parts_[(size_t) d];
+                    const int        nl = pt.il1 - pt.il0;
+                    for (int j = 0; j < nl; ++j) {
+                        const int32_t * cnt = buf + (size_t) j * (size_t) ne;
+                        if (cnt[0] < 0) {
+                            continue;  // the chunk took the per-slot path: no counts written
+                        }
+                        tiers_->note_counts(pt.il0 + j, cnt, ne);
+                        any = true;
+                    }
+                }
+                if (any) {
+                    finish_use_step(v0, o0);
+                }
+            }
             if (opt.progress && !opt.progress(done, in.n) && done < in.n) {
                 return true;
             }
@@ -5551,6 +5629,7 @@ class dev_backend final : public q4::backend {
                         pt.f.rec = pt.rec_slots[(size_t) s];
                         pipe_step_prep(pt, ch.st.T);
                         q4_dev_forward_step(pt.f, ch.st);
+                        copy_chunk_counts(pt, d, s);
 
                         if (d + 1 < N) {
                             if (async_hop) {
@@ -5604,6 +5683,7 @@ class dev_backend final : public q4::backend {
             std::atomic<bool> &        failed;
             std::mutex &               mu;
             std::condition_variable &  cv;
+            std::vector<std::vector<int32_t *>> & count_host;
             ~par_guard() {
                 {
                     std::lock_guard<std::mutex> lk(mu);
@@ -5613,6 +5693,18 @@ class dev_backend final : public q4::backend {
                 for (std::thread & th : workers) {
                     if (th.joinable()) {
                         th.join();
+                    }
+                }
+                for (size_t s = 0; s < count_host.size(); ++s) {
+                    for (size_t d = 0; d < count_host[s].size(); ++d) {
+                        int32_t * p = count_host[s][d];
+                        if (p != nullptr) {
+                            try {
+                                b->ops_->release((int) d, p, q4_mem::host_pinned);
+                            } catch (...) {
+                            }
+                            count_host[s][d] = nullptr;
+                        }
                     }
                 }
                 for (chunk_rec & ch : chunks) {
@@ -5641,7 +5733,7 @@ class dev_backend final : public q4::backend {
                     }
                 }
             }
-        } pguard{this, workers, chunks, ev_done, failed, mu, cv};
+        } pguard{this, workers, chunks, ev_done, failed, mu, cv, count_host};
 
         int64_t launched = done;
         int     k        = 0;
@@ -5694,6 +5786,7 @@ class dev_backend final : public q4::backend {
                 parts_[0].f.rec = parts_[0].rec_slots[(size_t) s];
                 pipe_step_prep(parts_[0], st.T);
                 q4_dev_forward_step(parts_[0].f, st);
+                copy_chunk_counts(parts_[0], 0, s);
 
                 const size_t hop_bytes = (size_t) (T * D) * sizeof(float);
                 if (async_hop) {

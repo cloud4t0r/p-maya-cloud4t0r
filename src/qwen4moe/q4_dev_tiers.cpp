@@ -1083,7 +1083,29 @@ bool q4_expert_tiers::profile_save(std::string * why) const {
         return true;
     }
     try {
-        q4_expert_profile_write(profile_out, n_planned_, n_expert_, counts_, carried_, profile_layers);
+        // A start that seeded from a profile faded its copy to half up front.  Do not commit that fade unless this
+        // session actually added use: a probe or a crash must not decay the learned profile.  With new picks, the
+        // old profile loses weight in proportion to the new use (a full session fades it by half, a tiny one keeps
+        // almost all of it), and the session's picks are added on top.
+        std::vector<uint64_t> out = counts_;
+        if (prior_counts_.size() == counts_.size() && !prior_counts_.empty()) {
+            uint64_t psum = 0;
+            for (uint64_t v : prior_counts_) {
+                psum += v;
+            }
+            const uint64_t np  = n_planned_ > 0 ? (uint64_t) n_planned_ : 1;
+            const double   pav = (double) psum / (double) np;
+            const double   aav = (double) added_picks_ / (double) np;
+            const double   fade = pav > 0.0 ? std::max(0.5, 1.0 - 0.5 * (aav / pav)) : 0.5;
+            for (size_t x = 0; x < counts_.size(); ++x) {
+                const uint64_t half = prior_counts_[x] / 2;  // seed_counts' integer halving
+                const uint64_t add  = counts_[x] >= half ? counts_[x] - half : 0;
+                const uint64_t kept = fade >= 1.0 ? prior_counts_[x]
+                                                  : (uint64_t) ((long double) prior_counts_[x] * (long double) fade);
+                out[x] = kept + add;
+            }
+        }
+        q4_expert_profile_write(profile_out, n_planned_, n_expert_, out, carried_, profile_layers);
     } catch (const std::exception & e) {
         if (why != nullptr) {
             *why = e.what();
@@ -1115,6 +1137,7 @@ void q4_expert_tiers::note_picks(int il, const int32_t * sel, int64_t n) {
         }
         const size_t x = x0 + (size_t) sel[s];
         ++counts_[x];
+        ++added_picks_;
         heat_[x] += 1.0f;
         ++picks_[tier_[x] == q4w_tier::vram ? 0 : 1];
         if (!moved_.empty() && moved_[x] != 0) {
@@ -1137,6 +1160,7 @@ void q4_expert_tiers::note_counts(int il, const int32_t * per_expert, int64_t n_
         }
         const size_t x = x0 + (size_t) e;
         counts_[x] += (uint64_t) per_expert[e];
+        added_picks_ += (uint64_t) per_expert[e];
         heat_[x] += (float) per_expert[e];
         picks_[tier_[x] == q4w_tier::vram ? 0 : 1] += (uint64_t) per_expert[e];
         if (!moved_.empty() && moved_[x] != 0) {
@@ -1182,10 +1206,14 @@ void q4_expert_tiers::seed_counts(const std::string & path) {
     }
     carried_.clear();
     profile_layers = std::max<uint32_t>(profile_layers, (uint32_t) std::min<uint64_t>(np, UINT32_MAX));
+    prior_counts_.assign(counts_.size(), 0);
+    added_picks_ = 0;
     uint64_t il = 0, e = 0, c = 0;
     while (f >> il >> e >> c) {
         if (il < n_planned_ && e < n_expert_) {
-            counts_[(size_t) il * n_expert_ + (size_t) e] += c / 2;
+            const size_t x = (size_t) il * n_expert_ + (size_t) e;
+            prior_counts_[x] += c;
+            counts_[x] += c / 2;
         } else if (il < np && e < n_expert_) {
             // a layer this start does not plan (the MTP block's, with drafting off): kept as it is for the next write
             carried_.push_back(q4_profile_row{(uint32_t) il, (uint32_t) e, c});
