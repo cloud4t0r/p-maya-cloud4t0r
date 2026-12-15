@@ -75,8 +75,10 @@ smallest, since a quant is never refused - it runs from the drive, slower).
 | **UD-Q6_K_XL** | `qwen3-coder-next-ud-q6_k_xl` | 73.1 GB |
 | **UD-Q8_K_XL** | `qwen3-coder-next-ud-q8_k_xl` | 86.3 GB |
 
-The files go to `Maya-data/models/Qwen3-Coder-Next/` beside the Maya folder unless `--models-dir` says where; the
-quant's file sits directly in it, and `maya-qwen4moe/` holds the tokenizer and this PC's calibration store.
+The files go to `Maya-data/models/Qwen3-Coder-Next/` beside the Maya folder unless `--models-dir` says where.
+Single-file quants (UD-TQ1_0 through UD-Q4_K_XL) sit directly in it; the six larger quants (UD-Q5_K_S through
+UD-Q8_K_XL) come in three numbered parts under their own `<quant>/` subfolder, as in the repo. `maya-qwen4moe/` holds
+the tokenizer and this PC's calibration store.
 
 ## Setting it up
 
