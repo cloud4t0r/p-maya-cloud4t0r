@@ -1758,8 +1758,8 @@ class StrataEngine:
                 v = tune.get(k)
                 if isinstance(v, (int, float)) and not isinstance(v, bool) and 0.0 <= float(v) <= 1.0:
                     tune_keys += f" {k}={float(v)!r}"
-            sd = tune.get("suffix_draft")   # the DeepSeek engine's prompt lookup beside DSpark: off (0) / on (1)
-            if isinstance(sd, int) and not isinstance(sd, bool) and sd in (0, 1):
+            sd = tune.get("suffix_draft")   # the prompt lookup: off (0), on (1) or its shortest suffix (2..64)
+            if isinstance(sd, int) and not isinstance(sd, bool) and 0 <= sd <= 64:
                 tune_keys += f" suffix_draft={sd}"
             lt = tune.get("lookup_trust")   # ... (DeepSeek, MiniMax) its trusted rounds without a draft: off / on
             if isinstance(lt, int) and not isinstance(lt, bool) and lt in (0, 1):
@@ -3462,6 +3462,7 @@ class Service:
         self.model_label = None                          # what runs, as users see it: "MiniMax M3.1 · Maya-XS"
         self.trained_context = None                      # what the model was trained for (its GGUF): the slider's top
         self.lookup = None                               # DeepSeek's prompt lookup (--suffix-draft above 0); the others' INFO says
+        self.lookup_policy = "off"                       # qwen4moe: copy/edit requests use the prompt lookup (config key)
         self.dspark = None                               # DeepSeek's: drafts with its DSpark blocks (its engine's INFO
         #                                                  does not say: the config's --dspark and the pack's drafter)
         self.reload = None                               # a context change: {state, from, to, started, error}
@@ -5316,6 +5317,27 @@ class Service:
         d = Detokenizer(self.tok)
         return d.push if d.inc is not None else (lambda t: self.tok.decode([t]))
 
+    def _lookup_sampling(self, ids, sampling):
+        """Qwen4's per-request prompt lookup (a config's `lookup_policy`): copy/edit requests that carry code get
+        suffix_draft=12; every other request gets suffix_draft=0, so a start that offers lookup does not use it on
+        free-form chat or generation.  An explicit strata_tune.suffix_draft from the client wins."""
+        if self.lookup_policy != "copy_edit" or not self._qwen4moe_guard():
+            return sampling
+        tune = dict(sampling.get("strata_tune") or {}) if isinstance(sampling, dict) else {}
+        if "suffix_draft" in tune:
+            return sampling
+        text = ""
+        try:
+            text = self.tok.decode(ids[-4096:]).lower()
+        except Exception:
+            return sampling
+        code = ("```" in text or "\ndef " in text or "\nclass " in text or text.count("\n    ") >= 8)
+        words = ("recopie", "répète", "repete", "exactement", "identique", "verbatim", "tel quel",
+                 "copy", "repeat", "replicate", "corrige", "fix", "réécris", "reecris", "rewrite",
+                 "patch", "modifie", "refactor", "renomme", "adapte", "update")
+        tune["suffix_draft"] = 12 if (code and any(w in text for w in words)) else 0
+        return {**(sampling or {}), "strata_tune": tune}
+
     def _qwen4moe_guard(self) -> bool:
         """This engine is Qwen4's (its INFO's engine_kind is qwen4moe): the fragment-storm detector (loop_guard) and
         the answer-salad guard (answer_salad) are the model's own - no other engine's behaviour changes."""
@@ -5632,6 +5654,7 @@ class Service:
 
     def _answer(self, ids, thinking, tools, max_new, sampling, cancel) -> Iterator[tuple[str, object]]:
         """run()'s answer, every event of it."""
+        sampling = self._lookup_sampling(ids, sampling)
         defaults = {**self.sampling_defaults, **self.shared}   # the config's, then the Chat settings shared with apps
         if defaults:                   # the request's own fields win (explicit 0 stays greedy)
             req_values = {k: v for k, v in (sampling or {}).items() if v is not None}
@@ -9151,6 +9174,8 @@ def main() -> int:
                   model_name=cfg.get("model_name", "qwen3.8-flash-next"), vision=vision,
                   sampling_defaults=sampling_defaults,
                   fit_max_tokens=a.fit_max_tokens or cfg.get("fit_max_tokens") is True)
+    if models.family(cfg) == "qwen4moe":
+        svc.lookup_policy = str(cfg.get("lookup_policy") or "off")
     if cfg:   # (refusal ablation's reason when the model cannot have it: Qwen, the Mac engine - "not available")
         svc.ablate_why = models.ablate_choice(cfg).get("why") or ""
     if getattr(engine, "multi", 0) > 1:                 # n conversations at once: n places in the FIFO

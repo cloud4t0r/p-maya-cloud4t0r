@@ -660,10 +660,12 @@ class SamplingKeys(unittest.TestCase):
             self.assertFalse([x for x in self.keys(strata_tune={"spec": bad}) if x.startswith("spec=")], bad)
 
     def test_suffix_draft_tune_key(self):
-        # the DeepSeek engine's prompt lookup for one request (an A/B in one engine): 0 or 1, nothing else
+        # the prompt lookup for one request (an A/B in one engine): off (0), on (1) or the shortest suffix (2..64)
         self.assertIn("suffix_draft=0", self.keys(temperature=0, strata_tune={"suffix_draft": 0}))
         self.assertIn("suffix_draft=1", self.keys(temperature=0.7, strata_tune={"suffix_draft": 1}))
-        for bad in (2, -1, True, 1.0, "1"):
+        self.assertIn("suffix_draft=12", self.keys(temperature=0, strata_tune={"suffix_draft": 12}))
+        self.assertIn("suffix_draft=64", self.keys(temperature=0, strata_tune={"suffix_draft": 64}))
+        for bad in (-1, 65, True, 1.0, "1"):
             self.assertFalse([k for k in self.keys(temperature=0, strata_tune={"suffix_draft": bad})
                               if k.startswith("suffix_draft=")], bad)
         # ... and its trusted rounds (a lookup verified alone, no draft made): 0 or 1, nothing else

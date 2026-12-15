@@ -1784,8 +1784,12 @@ struct serve_session::impl {
         } watching(*this, idx);
         gen_req &             r  = req;
         std::string           why = parse_gen(line, n_vocab, opt.logprobs_max, opt.draft, fields, r);
-        r.draft.mtp    = r.draft.mtp && opt.draft.mtp;  // (a request turns a source off, never on)
-        r.draft.lookup = r.draft.lookup && opt.draft.lookup;
+        r.draft.mtp = r.draft.mtp && opt.draft.mtp;  // (a request turns a source off, never on)
+        // The prompt lookup needs no backend resource: a request may turn it on even when this start's default is
+        // off (the server's copy/edit policy, or a client's suffix_draft key).  Its rounds need a window.
+        if (r.draft.lookup && r.draft.window <= 1) {
+            r.draft.window = 8;
+        }
         // len(ids) + max_new + 8 > context, without the sum: max_new may be as large as int64 (n_ctx and the ids are
         // far below that, so the room cannot overflow)
         const int64_t room = n_ctx - 8 - (int64_t) r.ids.size();
@@ -2021,7 +2025,7 @@ struct serve_session::impl {
         } else if (stopped_by != halt::none && std::string(finish) == "cancel") {
             fin += strf(" (%s)", halt_name(stopped_by));
         }
-        const bool drafted = r.draft.on() && (opt.draft.mtp || opt.draft.lookup);
+        const bool drafted = r.draft.on();
         if (drafted) {
             fin += strf("; drafts %llu of %llu kept (mtp %llu/%llu, lookup %llu/%llu), %llu appends",
                         (unsigned long long) dst.kept_all(), (unsigned long long) dst.offered_all(),
