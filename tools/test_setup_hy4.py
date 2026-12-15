@@ -2412,7 +2412,8 @@ class Names(unittest.TestCase):
         a = type("A", (), {"model": None, "gguf_dir": None, "draft": None, "model_dir": None, "yes": True})()
         with patch.object(maya, "choose", pick), patch.object(maya.S, "gpus", return_value=[]):
             self.assertEqual(maya.choose_family(a, {}), "hy4")
-        self.assertEqual(len(rows), len(maya.FAMILIES) + 6)   # (GLM-5.3 (744B): a row of the "glm" family; Qwen4-35B-A3B's; Qwen3-Coder-Next's; Ergo's; Ling-3.2-air's, there once a size can be downloaded; Inkling-2-Small's, of the "ik2" family)
+        self.assertEqual(len(rows), len(maya.FAMILIES) + 7)   # (GLM-5.3 (744B): a row of the "glm" family; Qwen4-35B-A3B's; Qwen3-Coder-Next's; Ergo's; Ling-3.2-air's, there once a size can be downloaded; Inkling-2-Small's, of the "ik2" family; DeepSeek-V4.1-Flash-1214's, of the "deepseek" family, its files pinned)
+        self.assertIn(maya.DS4_1214, [r[0] for r in rows])
         label, note, about = rows[-5]
         self.assertEqual(label, "Hy4-Flash")
         self.assertIn("Q4_K_M", about)

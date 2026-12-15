@@ -327,6 +327,19 @@ def trained_context_ds4(pack) -> int | None:
     return None
 
 
+def pack_model_name_ds4(pack) -> str | None:
+    """The GGUF general.name recorded in ds4.txt by tools/ds4/pack_gguf.py, or None when absent/unreadable."""
+    try:
+        with open(Path(pack) / "ds4.txt", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                k, _, v = line.strip().partition(" ")
+                if k == "model_name" and v.strip():
+                    return v.strip()
+    except OSError:
+        pass
+    return None
+
+
 _trained: dict = {}
 
 
@@ -2112,7 +2125,7 @@ def runs_from(cfg: dict) -> list:
     found += [Path(inst[k]) for k in ("model_dir", "gguf", "gguf_dir") if isinstance(inst.get(k), str) and inst[k]]
     found += [Path(v) for v in (flag(cfg.get("args") or [], "--dflash"), flag(cfg.get("args") or [], "--mtp"),
                                 cfg.get("tokenizer")) if isinstance(v, str) and v]
-    if is_q4moe(family(cfg)):                          # (Qwen4 / Qwen3-Coder-Next: the GGUF it reads in place)
+    if family(cfg) in ("qwen4moe", "qwen3next"):        # (Qwen4 / Qwen3-Coder-Next: the GGUF it reads in place)
         found += qwen4moe_files(cfg)
     found += vision_files(cfg)
     return [r for r in map(_res, found) if r is not None]
@@ -2252,7 +2265,7 @@ def delete_plan(root: Path, path: Path) -> dict:
             held: dict = {}
             # (Qwen4: the files of this quant - another quant's config in the same model folder keeps the folder -
             #  its own folder of the model's where no other config has a file in it, and its calibration file)
-            if is_q4moe(family(cfg)):
+            if family(cfg) in ("qwen4moe", "qwen3next"):
                 q = _res(qwen4moe_gguf(cfg))
                 if q is not None and q.parent != folder and _within(q.parent, folder) and not users(q.parent):
                     add(q.parent, "folder")
@@ -2263,7 +2276,7 @@ def delete_plan(root: Path, path: Path) -> dict:
                     cal = None
                 if cal is not None and cal.is_file() and _within(cal, folder) and not users(cal):
                     add(cal, "calibration")
-            for f in pack_shards(pack) + (qwen4moe_files(cfg) if is_q4moe(family(cfg)) else []):
+            for f in pack_shards(pack) + (qwen4moe_files(cfg) if family(cfg) in ("qwen4moe", "qwen3next") else []):
                 u = users(f)
                 if u:
                     held.setdefault(tuple(u), []).append(f)
@@ -2305,9 +2318,10 @@ def delete_plan(root: Path, path: Path) -> dict:
             pass
         else:                                           # (its folder: the GGUF files in it, the pack, the encoder)
             try:                                        # (Qwen4's quants each in a folder of the model's: all)
-                found = p.rglob("*") if is_q4moe(family(cfg)) else p.iterdir()
+                found = p.rglob("*") if family(cfg) in ("qwen4moe", "qwen3next") else p.iterdir()
                 out["gguf"] += sum(1 for e in found if e.suffix.lower() == ".gguf" and e.is_file())
-                out["pack"] = out["pack"] or (pack.is_dir() and (not is_q4moe(family(cfg)) or _within(pack, p)))
+                out["pack"] = out["pack"] or (pack.is_dir() and (family(cfg) not in ("qwen4moe", "qwen3next")
+                                                                 or _within(pack, p)))
                 out["vision"] = out["vision"] or any(v is not None and _within(v, p) and v.exists()
                                                      for v in map(_res, vision_files(cfg)))
             except OSError:

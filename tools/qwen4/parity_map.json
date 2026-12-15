@@ -2120,6 +2120,7 @@
     "setting:MAYA_MODEL_MANAGEMENT",
     "setting:MAYA_IDLE_UNLOAD_S",
     "setting:MAYA_WEB_UI",
+    "setting:MAYA_NO_OPEN",
     "setting:MAYA_CPU_SENSOR_ROOT"
    ],
    "status": "n/a: the server's own setting; it does not depend on the engine"
@@ -2353,7 +2354,7 @@
    "os": "Linux: in CI (python job); Windows: not run for Qwen4 yet",
    "tested_on": "Sun (CPU, x86-64) and CI (ubuntu-latest)",
    "qwen4moe": [
-    "code:maya.py:q4 = config_family(cfg) ==",
+    "code:maya.py:q4 = config_family(cfg) in",
     "file:tools/qwen4moe_setup.py"
    ],
    "test": [
@@ -2393,7 +2394,8 @@
     "branch:maya.py:qwen_places",
     "branch:maya.py:q4x_config_migrate",
     "branch:maya.py:mm3_own_dir",
-    "branch:maya.py:glm_draft_length_candidate"
+    "branch:maya.py:glm_draft_length_candidate",
+    "branch:maya.py:qwen3next_choose_quant"
    ],
    "status": "n/a: another family's setup detail; maya-qwen4moe's setup is tools/qwen4moe_setup.py (3B)"
   },
@@ -2434,6 +2436,8 @@
     "branch:serve/models.py:context_range",
     "branch:serve/models.py:delete_plan",
     "branch:serve/models.py:runs_from",
+    "branch:serve/models.py:qwen4moe_draft_of",
+    "branch:serve/models.py:qwen4moe_has_mtp",
     "branch:serve/models.py:vision_files"
    ],
    "status": "done",

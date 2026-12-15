@@ -20,8 +20,8 @@ Statuses: `done` (maya-qwen4moe has it: its flag, key or setting is in `src/qwen
 - ds4: 55 flags here, 54 in the plan.
 - hy4: 50 flags here, 48 in the plan.
 - distinct flags: 267 here, 264 in the plan.
-- docs/SETTINGS.md: 778 rows of its setting tables name a setting (ds4 238, hy4 125, ik2 80, ling 1, maya 238, mm3 45, shared 51); 1 more names none and is not an item (`Models page: Refusal ablation`). 671 of the rows name an environment variable, 94 a flag (both: 3), 16 only a config, request or GEN key. The plan says about 600 engine-setting rows: that is the rows naming a variable (671).
-- Branches on a family, an engine_kind or an engine's program name: maya.py 148, serve/server.py 21, serve/models.py 52.
+- docs/SETTINGS.md: 787 rows of its setting tables name a setting (ds4 246, hy4 125, ik2 80, ling 1, maya 238, mm3 45, shared 52); 1 more names none and is not an item (`Models page: Refusal ablation`). 680 of the rows name an environment variable, 94 a flag (both: 3), 16 only a config, request or GEN key. The plan says about 600 engine-setting rows: that is the rows naming a variable (680).
+- Branches on a family, an engine_kind or an engine's program name: maya.py 171, serve/server.py 22, serve/models.py 60.
 
 Rows: 115 (done 32, partial 23, planned 35, open 2, n/a 23).
 
@@ -72,7 +72,7 @@ Rows: 115 (done 32, partial 23, planned 35, open 2, n/a 23).
 | `ik2-internals` | maya-ik2's own switches | ik2 | n/a: maya-ik2's own kernel, launch, lane and I/O switches (A/B arms, traces, fusions); maya-qwen4moe's kernels are its own (4.1-4.5) and take their own MAYA_Q4_* switches | - | - | - | - | - | - | - |
 | `ik2-path-info` | ik2's INFO path= key | ik2 | open: ik2 sends INFO path=; neither the plan nor PROTOCOL.md section 2 names it. The owner decides whether maya-qwen4moe sends one | - | - | - | - | - | - | - |
 | `ik2-thinking` | Inkling 2's thinking segments (GEN think_after, think_hard, think_open; INFO think) | ik2 | n/a: another model's thinking tokens (Inkling 2) | - | - | - | - | - | - | - |
-| `intel-sycl` | Intel Arc (SYCL): the Level Zero runtime, allocations under the 4 GiB limit, the Intel gates and builds in maya.py | maya, hy4, ik2 | planned: GPU backend (G12), 3A (Intel SYCL), 4.7 (the SYCL builds) and 3B (maya.py, Intel) | - | - | shared code; the CUDA backend is not built yet (4.1-4.6) | shared code; the HIP backend is not built yet (4.1-4.6) | shared code; the SYCL backend is not built yet (4.7) | Linux: the CPU path; Windows: not built yet (2.5 OS layer, 4.8 compile gate) | - |
+| `intel-sycl` | Intel Arc (SYCL): the Level Zero runtime, allocations under the 4 GiB limit, the Intel gates and builds in maya.py | maya, ds4, hy4, ik2 | planned: GPU backend (G12), 3A (Intel SYCL), 4.7 (the SYCL builds) and 3B (maya.py, Intel) | - | - | shared code; the CUDA backend is not built yet (4.1-4.6) | shared code; the HIP backend is not built yet (4.1-4.6) | shared code; the SYCL backend is not built yet (4.7) | Linux: the CPU path; Windows: not built yet (2.5 OS layer, 4.8 compile gate) | - |
 | `kept-conversations` | Kept conversations: an agent's parent and workers on one model, PAUSE keep, kept on disk at QUIT (size-capped, model-keyed), new conversations behind the same system prompt (prefix keep) | maya, ds4, hy4, ik2, ling | partial: PAUSE keep, conversations set aside in RAM (a count and byte cap, the least recently used given up first) and on disk (a model-keyed file, written at QUIT and read at the next start, a damaged one skipped), and a worker forked from the parent's shared system prompt are built and tested (tests/qwen4moe/test_convo.cpp test_kept / test_pause_keep / test_file); the other engines' knob names (--restore-dir, --restore-dir-max-mb, INFO slot_ram / slot_disk / slot_ram_cap) are not taken - MAYA_Q4_SLOT_KEEP / _CAP / _MIN / _MIB / _FILE / _FILE_MIB are (q4_main.cpp) | `env:MAYA_Q4_SLOT_KEEP`, `env:MAYA_Q4_SLOT_FILE`, `--prompt-cache` | `tests/qwen4moe/test_convo.cpp`, `tests/qwen4moe/test_serve.cpp` | shared code; the CUDA backend is not built yet (4.1-4.6) | shared code; the HIP backend is not built yet (4.1-4.6) | shared code; the SYCL backend is not built yet (4.7) | Linux: the CPU path; Windows: not built yet (2.5 OS layer, 4.8 compile gate) | CI (ubuntu-latest) and Sun (CPU, x86-64); no GPU test yet (Step 9) |
 | `kv-format` | The KV cache format: FP16 / Q8 / FP8 / Q4, rotation, separate K and V formats, auto (--kv, --kv-cache, --kv-rot); INFO kv | maya, ds4, mm3, hy4, ik2, ling | partial: --kv f16\|q8 is accepted and reported (INFO kv, tests/qwen4moe/test_serve.cpp); the CPU reference keeps F32 K/V. The formats themselves (FP16, Q8, FP8, Q4 with rotation, k8v4) and --kv auto need the GPU kernels: GPU backend (G12), 3A (KV and context), 4.1-4.5 | `--kv`, `key:kv` | `tests/qwen4moe/test_serve.cpp` | shared code; the CUDA backend is not built yet (4.1-4.6) | shared code; the HIP backend is not built yet (4.1-4.6) | shared code; the SYCL backend is not built yet (4.7) | Linux: the CPU path; Windows: not built yet (2.5 OS layer, 4.8 compile gate) | CI (ubuntu-latest) and Sun (CPU, x86-64); no GPU test yet (Step 9) |
 | `kv-spill` | The K/V spilled to disk (--kv-spill, --kv-spill-dir) | hy4 | planned: GPU backend (G12), 3A (KV spill to disk) | - | - | shared code; the CUDA backend is not built yet (4.1-4.6) | shared code; the HIP backend is not built yet (4.1-4.6) | shared code; the SYCL backend is not built yet (4.7) | Linux: the CPU path; Windows: not built yet (2.5 OS layer, 4.8 compile gate) | - |
@@ -82,7 +82,7 @@ Rows: 115 (done 32, partial 23, planned 35, open 2, n/a 23).
 | `launcher-bench` | maya.py's bench and report per family: the exe, the chat, the model's name, the report | maya, ds4, mm3, hy4, ik2, ling | done | `code:maya.py:bench_chat`, `code:maya.py:bench_model_name` | `tools/test_setup_qwen4moe.py` | n/a (server side) | n/a (server side) | n/a (server side) | Linux: in CI (python job); Windows: not run for Qwen4 yet | Sun (CPU, x86-64) and CI (ubuntu-latest) |
 | `launcher-check-pc` | maya.py's check_pc per family (what the PC must have) | maya, ds4, mm3, hy4, ik2, ling | done | `code:maya.py:QWEN4_MIN_CC`, `file:tools/test_setup_qwen4moe.py` | `tools/test_setup_qwen4moe.py` | n/a (server side) | n/a (server side) | n/a (server side) | Linux: in CI (python job); Windows: not run for Qwen4 yet | Sun (CPU, x86-64) and CI (ubuntu-latest) |
 | `launcher-other-families` | maya.py's helpers for one other family's setup (hy4, ik2, ling, Qwen3.8, MiniMax quants and places) | maya, mm3, hy4, ik2, ling | n/a: another family's setup detail; maya-qwen4moe's setup is tools/qwen4moe_setup.py (3B) | - | - | - | - | - | - | - |
-| `launcher-server-command` | maya.py's server command per family: the model flag, the missing-file check, the drafter named, the start's loading lines | maya, ds4, mm3, hy4, ik2, ling | done | `code:maya.py:q4 = config_family(cfg) ==`, `file:tools/qwen4moe_setup.py` | `tools/test_setup_qwen4moe.py` | n/a (server side) | n/a (server side) | n/a (server side) | Linux: in CI (python job); Windows: not run for Qwen4 yet | Sun (CPU, x86-64) and CI (ubuntu-latest) |
+| `launcher-server-command` | maya.py's server command per family: the model flag, the missing-file check, the drafter named, the start's loading lines | maya, ds4, mm3, hy4, ik2, ling | done | `code:maya.py:q4 = config_family(cfg) in`, `file:tools/qwen4moe_setup.py` | `tools/test_setup_qwen4moe.py` | n/a (server side) | n/a (server side) | n/a (server side) | Linux: in CI (python job); Windows: not run for Qwen4 yet | Sun (CPU, x86-64) and CI (ubuntu-latest) |
 | `launcher-setup` | maya.py's setup per family: the family chosen, its title, set_up_<family>, the Intel gates in the setup, the model option | maya, ds4, mm3, hy4, ik2, ling | done | `code:maya.py:set_up_qwen4moe`, `file:tools/qwen4moe_setup.py` | `tools/test_setup_qwen4moe.py`, `tools/test_maya_models.py` | n/a (server side) | n/a (server side) | n/a (server side) | Linux: in CI (python job); Windows: not run for Qwen4 yet | Sun (CPU, x86-64) and CI (ubuntu-latest) |
 | `layer-split` | Layer split across GPUs (--layer-split auto\|<first layers>), a split search, P2P token states; the server adds --layer-split for every family but ik2 and ling | maya, ds4, mm3, hy4, ik2, ling | planned: GPU backend (G12), 3A (Multi-GPU: layer split, the split search, P2P token states); --layer-split is accepted (the server may add it) and unused on the CPU backend | `--layer-split` | - | shared code; the CUDA backend is not built yet (4.1-4.6) | shared code; the HIP backend is not built yet (4.1-4.6) | shared code; the SYCL backend is not built yet (4.7) | Linux: the CPU path; Windows: not built yet (2.5 OS layer, 4.8 compile gate) | - |
 | `ling-ab` | ling's start switches (--no-cache-warm) | ling | n/a: one engine's start-up switch (a cache warm-up of its own kernels) | - | - | - | - | - | - | - |
@@ -270,7 +270,7 @@ Drafting chosen at the start: --drafting auto\|on\|off (measured on the model's 
 
 maya-ds4's own switches: kernels, launches, streams, tensor-parallel internals, loading, traces
 
-- docs/SETTINGS.md: 118 rows: `DS4_AI_RUN`, `DS4_AR_F16`, `DS4_AR_P2P`, `DS4_AR_ZC_BLOCKS`, `DS4_CHUNK_AUTO`, `DS4_CHUNK_AUTO_MIN`, `DS4_CHUNK_GFX11`, `DS4_CHUNK_PER_GROUP`, `DS4_COPY_FAIR`, `DS4_COPY_PIN`, `DS4_DUMP_ACC`, `DS4_FAST_IQ1S, DS4_FAST_IQ1M, DS4_FAST_IQ2XXS`, `DS4_FLOW_COPY_DMA`, `DS4_INDEX_TC`, `DS4_INDEX_TC_GFX12`, `DS4_IQ1M_PDEP`, `DS4_IQ1_PDEP`, `DS4_IQ512`, `DS4_LAND`, `DS4_MX_FAST_FMA`, `DS4_MX_FMA_UNGUARDED`, `DS4_MX_FMA_VERIFY`, `DS4_MX_SSSE3`, `DS4_PEER_AR_PROBE_MS`, `DS4_PUB_FOLD`, `DS4_RING_MB`, `DS4_ROUTER_ROWS`, `DS4_ROUTE_WARP`, `DS4_RUN_POLL_MS`, `DS4_STREAM_ONE_WARM`, `DS4_STREAM_SLOTS`, `DS4_STREAM_TIE`, `DS4_STREAM_TOKEN_AB`, `DS4_STREAM_WIN`, `DS4_STREAM_ZC`, `DS4_STREAM_ZC_ALL`, `DS4_STREAM_ZC_NOWAIT`, `DS4_TP_SHARES`, `DS4_TP_UNEVEN_HEADS`, `DS4_TURN_TRACE`, `MAYA_DS4_AR2`, `MAYA_DS4_AR2_DECODE`, `MAYA_DS4_ARENA_THP`, `MAYA_DS4_AR_POST`, `MAYA_DS4_ATTN_PF`, `MAYA_DS4_BAR1_GB`, `MAYA_DS4_BATCH_MARKED_TAIL`, `MAYA_DS4_BF16_ROWS`, `MAYA_DS4_BF16_TC`, `MAYA_DS4_COPY_HUGETLB`, `MAYA_DS4_COPY_PART_MIN`, `MAYA_DS4_COPY_PIN_RO`, `MAYA_DS4_COPY_ROOM`, `MAYA_DS4_DECODE_TRIM`, `MAYA_DS4_DENSE_REQ`, `MAYA_DS4_DENSE_REQ_MATCH`, `MAYA_DS4_EXL3_LEND`, `MAYA_DS4_EXPERT_MMQ`, `MAYA_DS4_EXPERT_MMQ_MIN`, `MAYA_DS4_FIN_FOLD`, `MAYA_DS4_FLOW_AR_DMA`, `MAYA_DS4_FLOW_DOWN_PART`, `MAYA_DS4_FLOW_DOWN_SHARE`, `MAYA_DS4_FLY_MIN_P`, `MAYA_DS4_FLY_STATS`, `MAYA_DS4_FLY_TOPK`, `MAYA_DS4_FLY_WINDOW`, `MAYA_DS4_GRAPHS`, `MAYA_DS4_GRAPHS_DEBUG`, `MAYA_DS4_GRAPHS_FUSE`, `MAYA_DS4_HC_FUSE`, `MAYA_DS4_HC_MIX_SPLIT`, `MAYA_DS4_HC_MSN`, `MAYA_DS4_HEAD_COLS`, `MAYA_DS4_HIP_PEER_AR`, `MAYA_DS4_HIP_PEER_AR_DECODE`, `MAYA_DS4_HOST_FREE_TP`, `MAYA_DS4_IQ_PERSIST`, `MAYA_DS4_KV_ONE`, `MAYA_DS4_LANE_PAR_QUANT`, `MAYA_DS4_LATE_POST`, `MAYA_DS4_LOAD_INTERLEAVE`, `MAYA_DS4_LOAD_THREADS`, `MAYA_DS4_LT_STORE`, `MAYA_DS4_MOE_LATE_PART`, `MAYA_DS4_MULTI_ATTN`, `MAYA_DS4_PEER_VMM`, `MAYA_DS4_PREFILL_FUSED`, `MAYA_DS4_PROMPT_F16`, `MAYA_DS4_PROMPT_F16_CHECK`, `MAYA_DS4_PROMPT_PICK`, `MAYA_DS4_PROMPT_WARM`, `MAYA_DS4_Q8MV_TC`, `MAYA_DS4_Q8_BATCH`, `MAYA_DS4_Q8_CHECK`, `MAYA_DS4_Q8_SHARE`, `MAYA_DS4_READAHEAD_PICKED`, `MAYA_DS4_REUSE_CHECK`, `MAYA_DS4_ROUTER_BF16`, `MAYA_DS4_ROUTER_CHECK`, `MAYA_DS4_ROUTE_FUSE`, `MAYA_DS4_ROUTE_PRIOR, DS4_ROUTE_PRIOR`, `MAYA_DS4_SERVICE_DEEP_S`, `MAYA_DS4_SERVICE_IDLE_MS`, `MAYA_DS4_SERVICE_NAP_US`, `MAYA_DS4_SERVICE_SLEEP_MS`, `MAYA_DS4_SETTLE_MS`, `MAYA_DS4_SKIP_KEEP_MIN`, `MAYA_DS4_SKIP_TOPP`, `MAYA_DS4_SPEC_HEAD`, `MAYA_DS4_STREAM`, `MAYA_DS4_TP_BORROW`, `MAYA_DS4_TP_CHECK`, `MAYA_DS4_TP_ERROR`, `MAYA_DS4_TP_GGUF_UNEVEN`, `MAYA_DS4_TRUNK_HOST_TIMING`, `MAYA_DS4_X_EARLY`, `MAYA_TURN_TRACE`
+- docs/SETTINGS.md: 123 rows: `DS4_AI_RUN`, `DS4_AR_F16`, `DS4_AR_P2P`, `DS4_AR_ZC_BLOCKS`, `DS4_CHUNK_AUTO`, `DS4_CHUNK_AUTO_MIN`, `DS4_CHUNK_GFX11`, `DS4_CHUNK_PER_GROUP`, `DS4_COPY_FAIR`, `DS4_COPY_PIN`, `DS4_DUMP_ACC`, `DS4_FAST_IQ1S, DS4_FAST_IQ1M, DS4_FAST_IQ2XXS`, `DS4_FLOW_COPY_DMA`, `DS4_INDEX_TC`, `DS4_INDEX_TC_GFX12`, `DS4_IO_IOCP`, `DS4_IO_QD`, `DS4_IO_QD_PRE`, `DS4_IQ1M_PDEP`, `DS4_IQ1_PDEP`, `DS4_IQ512`, `DS4_LAND`, `DS4_MX_FAST_FMA`, `DS4_MX_FMA_UNGUARDED`, `DS4_MX_FMA_VERIFY`, `DS4_MX_SSSE3`, `DS4_PEER_AR_PROBE_MS`, `DS4_PIN_HEADROOM_GB`, `DS4_PUB_FOLD`, `DS4_RING_MB`, `DS4_ROUTER_ROWS`, `DS4_ROUTE_WARP`, `DS4_RUN_POLL_MS`, `DS4_STREAM_ONE_WARM`, `DS4_STREAM_SLOTS`, `DS4_STREAM_TIE`, `DS4_STREAM_TOKEN_AB`, `DS4_STREAM_WIN`, `DS4_STREAM_ZC`, `DS4_STREAM_ZC_ALL`, `DS4_STREAM_ZC_NOWAIT`, `DS4_TP_SHARES`, `DS4_TP_UNEVEN_HEADS`, `DS4_TURN_TRACE`, `MAYA_DS4_AR2`, `MAYA_DS4_AR2_DECODE`, `MAYA_DS4_ARENA_THP`, `MAYA_DS4_AR_POST`, `MAYA_DS4_ATTN_PF`, `MAYA_DS4_BAR1_GB`, `MAYA_DS4_BATCH_MARKED_TAIL`, `MAYA_DS4_BF16_ROWS`, `MAYA_DS4_BF16_TC`, `MAYA_DS4_COPY_HUGETLB`, `MAYA_DS4_COPY_PART_MIN`, `MAYA_DS4_COPY_PIN_RO`, `MAYA_DS4_COPY_ROOM`, `MAYA_DS4_DECODE_TRIM`, `MAYA_DS4_DENSE_REQ`, `MAYA_DS4_DENSE_REQ_MATCH`, `MAYA_DS4_EXL3_LEND`, `MAYA_DS4_EXPERT_MMQ`, `MAYA_DS4_EXPERT_MMQ_MIN`, `MAYA_DS4_FIN_FOLD`, `MAYA_DS4_FLOW_AR_DMA`, `MAYA_DS4_FLOW_DOWN_PART`, `MAYA_DS4_FLOW_DOWN_SHARE`, `MAYA_DS4_FLY_MIN_P`, `MAYA_DS4_FLY_STATS`, `MAYA_DS4_FLY_TOPK`, `MAYA_DS4_FLY_WINDOW`, `MAYA_DS4_GRAPHS`, `MAYA_DS4_GRAPHS_DEBUG`, `MAYA_DS4_GRAPHS_FUSE`, `MAYA_DS4_HC_FUSE`, `MAYA_DS4_HC_MIX_SPLIT`, `MAYA_DS4_HC_MSN`, `MAYA_DS4_HEAD_COLS`, `MAYA_DS4_HIP_PEER_AR`, `MAYA_DS4_HIP_PEER_AR_DECODE`, `MAYA_DS4_HOST_FREE_TP`, `MAYA_DS4_IQ_PERSIST`, `MAYA_DS4_KV_ONE`, `MAYA_DS4_LANE_PAR_QUANT`, `MAYA_DS4_LATE_POST`, `MAYA_DS4_LOAD_INTERLEAVE`, `MAYA_DS4_LOAD_THREADS`, `MAYA_DS4_LT_STORE`, `MAYA_DS4_MOE_LATE_PART`, `MAYA_DS4_MULTI_ATTN`, `MAYA_DS4_PEER_VMM`, `MAYA_DS4_PREFILL_FUSED`, `MAYA_DS4_PROMPT_F16`, `MAYA_DS4_PROMPT_F16_CHECK`, `MAYA_DS4_PROMPT_PICK`, `MAYA_DS4_PROMPT_WARM`, `MAYA_DS4_Q8MV_TC`, `MAYA_DS4_Q8_BATCH`, `MAYA_DS4_Q8_CHECK`, `MAYA_DS4_Q8_SHARE`, `MAYA_DS4_READAHEAD_PICKED`, `MAYA_DS4_REUSE_CHECK`, `MAYA_DS4_ROUTER_BF16`, `MAYA_DS4_ROUTER_CHECK`, `MAYA_DS4_ROUTE_FUSE`, `MAYA_DS4_ROUTE_PRIOR, DS4_ROUTE_PRIOR`, `MAYA_DS4_SERVICE_DEEP_S`, `MAYA_DS4_SERVICE_IDLE_MS`, `MAYA_DS4_SERVICE_NAP_US`, `MAYA_DS4_SERVICE_SLEEP_MS`, `MAYA_DS4_SETTLE_MS`, `MAYA_DS4_SKIP_KEEP_MIN`, `MAYA_DS4_SKIP_TOPP`, `MAYA_DS4_SPEC_HEAD`, `MAYA_DS4_STREAM`, `MAYA_DS4_TP_BORROW`, `MAYA_DS4_TP_CHECK`, `MAYA_DS4_TP_ERROR`, `MAYA_DS4_TP_GGUF_UNEVEN`, `MAYA_DS4_TRUNK_HOST_TIMING`, `MAYA_DS4_WAIT_S`, `MAYA_DS4_X_EARLY`, `MAYA_TURN_TRACE`
 
 ### dump-logits
 
@@ -407,7 +407,7 @@ The GPUs the engine uses (--gpus, ling --device); maya.py's GPU choice per famil
 
 - Flags: `--device` (ling), `--gpus` (ds4, mm3, hy4, ik2, ling)
 - docs/SETTINGS.md: 1 row: `--gpus`
-- Branches: 5 in `maya.py:choose_gpus`
+- Branches: 8 in `maya.py:choose_gpus`
 
 ### helper-gpu
 
@@ -453,7 +453,7 @@ Inkling 2's thinking segments (GEN think_after, think_hard, think_open; INFO thi
 Intel Arc (SYCL): the Level Zero runtime, allocations under the 4 GiB limit, the Intel gates and builds in maya.py
 
 - docs/SETTINGS.md: 1 row: `MAYA_SYCL_MAX_ALLOC_MB`
-- Branches: 10 in `maya.py:choose_intel_model`, `maya.py:compile_engine_intel`, `maya.py:intel_glm_asked`, `maya.py:intel_glm_cfg`, `maya.py:intel_runs`
+- Branches: 15 in `maya.py:choose_intel_model`, `maya.py:compile_engine_intel`, `maya.py:intel_glm_asked`, `maya.py:intel_glm_cfg`, `maya.py:intel_runs`
 
 ### kept-conversations
 
@@ -503,31 +503,31 @@ The late reserve: the least free VRAM measured after the memory plan and kept pe
 
 maya.py's bench and report per family: the exe, the chat, the model's name, the report - bench_exe, bench_model_name (qwen4-35b-a3b UD-Q4_K_XL) and bench_chat (the template with thinking off) are tested for the family
 
-- Branches: 13 in `maya.py:bench_chat`, `maya.py:bench_exe`, `maya.py:bench_model_name`, `maya.py:report`
+- Branches: 15 in `maya.py:bench_chat`, `maya.py:bench_exe`, `maya.py:bench_model_name`, `maya.py:report`
 
 ### launcher-check-pc
 
 maya.py's check_pc per family (what the PC must have) - check_pc's qwen4moe branches: V100 and up for NVIDIA, the text-only HIP rule, the Arc gates and the Intel refusal said out loud
 
-- Branches: 14 in `maya.py:check_pc`
+- Branches: 17 in `maya.py:check_pc`
 
 ### launcher-other-families
 
 maya.py's helpers for one other family's setup (hy4, ik2, ling, Qwen3.8, MiniMax quants and places)
 
-- Branches: 9 in `maya.py:glm_draft_length_candidate`, `maya.py:hy4_places`, `maya.py:ik2_dir`, `maya.py:ik2_quant_pick`, `maya.py:ik2_small_pick`, `maya.py:ling_choose_quant`, `maya.py:mm3_own_dir`, `maya.py:q4x_config_migrate`, `maya.py:qwen_places`
+- Branches: 10 in `maya.py:glm_draft_length_candidate`, `maya.py:hy4_places`, `maya.py:ik2_dir`, `maya.py:ik2_quant_pick`, `maya.py:ik2_small_pick`, `maya.py:ling_choose_quant`, `maya.py:mm3_own_dir`, `maya.py:q4x_config_migrate`, `maya.py:qwen3next_choose_quant`, `maya.py:qwen_places`
 
 ### launcher-server-command
 
 maya.py's server command per family: the model flag, the missing-file check, the drafter named, the start's loading lines - server_command reads the model with --model for the family, checks every file it runs from (Q4S.model_files) and exe_for_target returns maya-qwen4moe
 
-- Branches: 14 in `maya.py:exe_for_target`, `maya.py:server_command`
+- Branches: 16 in `maya.py:exe_for_target`, `maya.py:server_command`
 
 ### launcher-setup
 
 maya.py's setup per family: the family chosen, its title, set_up_<family>, the Intel gates in the setup, the model option - the qwen4moe family: choose_family (--model qwen4, --qwen4moe-quant, a folder or GGUF through tools/qwen4moe_detect.py), its title, set_up_qwen4moe's steps, the Intel gates and the model option
 
-- Branches: 35 in `maya.py:_set_up`, `maya.py:choose_model`, `maya.py:main`, `maya.py:model_option`, `maya.py:set_up_ds4`, `maya.py:set_up_ergo`, `maya.py:set_up_ik2`, `maya.py:set_up_ling`, `maya.py:set_up_qwen4moe`, `maya.py:set_up_qwen`, `maya.py:setup_title`
+- Branches: 41 in `maya.py:_set_up`, `maya.py:choose_model`, `maya.py:main`, `maya.py:model_option`, `maya.py:set_up_ds4`, `maya.py:set_up_ergo`, `maya.py:set_up_ik2`, `maya.py:set_up_ling`, `maya.py:set_up_qwen3next`, `maya.py:set_up_qwen4moe`, `maya.py:set_up_qwen`, `maya.py:setup_title`
 
 ### layer-split
 
@@ -535,7 +535,7 @@ Layer split across GPUs (--layer-split auto\|<first layers>), a split search, P2
 
 - Flags: `--layer-split` (maya, ds4, mm3, hy4, ling), `--split-device` (maya)
 - docs/SETTINGS.md: 7 rows: `--layer-split`, `MAYA_GLM_P2P`, `MAYA_GLM_PARALLEL_LOAD`, `MAYA_GLM_SPLIT`, `MAYA_GLM_SPLIT_CARDS`, `MAYA_LINK_PICK`, `MAYA_Q4_GPU_PEER`
-- Branches: 9 in `serve/server.py:engine_args`, `serve/server.py:main`
+- Branches: 10 in `serve/server.py:engine_args`, `serve/server.py:main`
 
 ### ling-ab
 
@@ -636,7 +636,7 @@ A converted pack directory as the model (--pack)
 
 serve/models.py per family: the settings shown and applied, the choices, the description, the trained context, the pack, CONTEXT_TESTED - the GGUF read in place (pack_of), the trained context from its header with CONTEXT_TESTED and the contexts offered, the settings shown and applied as the engine's own flags, the choices, the description, what it runs from and what deleting it deletes, the drafting the config allows, and its catalog rows
 
-- Branches: 48 in `serve/models.py:_choices`, `serve/models.py:apply`, `serve/models.py:context_range`, `serve/models.py:delete_plan`, `serve/models.py:describe`, `serve/models.py:pack_of`, `serve/models.py:runs_from`, `serve/models.py:settings_of`, `serve/models.py:shown_settings`, `serve/models.py:trained_context_of`, `serve/models.py:vision_files`
+- Branches: 56 in `serve/models.py:_choices`, `serve/models.py:apply`, `serve/models.py:context_range`, `serve/models.py:delete_plan`, `serve/models.py:describe`, `serve/models.py:pack_of`, `serve/models.py:qwen4moe_draft_of`, `serve/models.py:qwen4moe_has_mtp`, `serve/models.py:runs_from`, `serve/models.py:settings_of`, `serve/models.py:shown_settings`, `serve/models.py:trained_context_of`, `serve/models.py:vision_files`
 
 ### mtp-drafting
 
@@ -669,7 +669,7 @@ Several conversations at once (--parallel N, READY multi=, GEN rid=); batched ro
 - INFO / STAT keys: `active` (maya, ds4, mm3, ik2), `parallel` (ik2)
 - GEN keys: `rid` (maya, ds4, mm3, ik2)
 - docs/SETTINGS.md: 10 rows: `--parallel`, `IK2_PAR_DECODE_PCT`, `MAYA_GLM_MULTI_ROOM, MAYA_GLM_MULTI_BOUNDARY, MAYA_GLM_MULTI_SPEC`, `MAYA_GLM_PREFILL_INTERLEAVE`, `MAYA_GLM_ROWS_ATTN`, `MAYA_GLM_ROWS_BATCH`, `MAYA_GLM_ROWS_SMALL`, `MAYA_GLM_SEQS, MAYA_GLM_SEQ_CTX`, `MAYA_GLM_SPLIT_ROWS`, `MAYA_PAR_MAX`
-- Branches: 9 in `maya.py:check_parallel`, `maya.py:parallel_ok`
+- Branches: 10 in `maya.py:check_parallel`, `maya.py:parallel_ok`
 
 ### part-server
 
@@ -810,7 +810,7 @@ serve/server.py per family: the hot file of hy4, the --ctx rewrite of ling, chil
 
 The server's own settings, the same for every engine: HTTP, the web UI, model management, sensors
 
-- docs/SETTINGS.md: 5 rows: `MAYA_CPU_SENSOR_ROOT`, `MAYA_HTTP_BACKLOG, MAYA_MAX_BODY_MIB`, `MAYA_IDLE_UNLOAD_S`, `MAYA_MODEL_MANAGEMENT`, `MAYA_WEB_UI`
+- docs/SETTINGS.md: 6 rows: `MAYA_CPU_SENSOR_ROOT`, `MAYA_HTTP_BACKLOG, MAYA_MAX_BODY_MIB`, `MAYA_IDLE_UNLOAD_S`, `MAYA_MODEL_MANAGEMENT`, `MAYA_NO_OPEN`, `MAYA_WEB_UI`
 
 ### spec-follow
 
@@ -838,7 +838,7 @@ An SSD cache in RAM for the experts read from the SSD, LRU or LFU (--ssd-cache, 
 
 - Flags: `--ssd-cache` (ds4), `--ssd-policy` (ds4)
 - INFO / STAT keys: `store_hit` (ds4), `store_miss` (ds4), `store_wait_ms` (ds4)
-- docs/SETTINGS.md: 14 rows: `--ssd-cache, DS4_STORE_GB`, `--ssd-policy, DS4_STORE_POLICY`, `DS4_STORE_AHEAD`, `DS4_STORE_FLOOR_GB`, `DS4_STORE_FLOW`, `DS4_STORE_GROW_GB`, `DS4_STORE_PRELOAD`, `DS4_STORE_PUT`, `DS4_STORE_ROOM_GB`, `DS4_STORE_SPARE`, `DS4_STORE_SPLIT`, `DS4_STORE_THREADS`, `DS4_STORE_UNBUFFERED`, `MAYA_DS4_AHEAD_EXL3`
+- docs/SETTINGS.md: 16 rows: `--ssd-cache, DS4_STORE_GB`, `--ssd-policy, DS4_STORE_POLICY`, `DS4_STORE_AHEAD`, `DS4_STORE_FLOOR_GB`, `DS4_STORE_FLOW`, `DS4_STORE_GROW_GB`, `DS4_STORE_PIN`, `DS4_STORE_PIN_GB`, `DS4_STORE_PRELOAD`, `DS4_STORE_PUT`, `DS4_STORE_ROOM_GB`, `DS4_STORE_SPARE`, `DS4_STORE_SPLIT`, `DS4_STORE_THREADS`, `DS4_STORE_UNBUFFERED`, `MAYA_DS4_AHEAD_EXL3`
 
 ### standalone-run
 
@@ -895,7 +895,7 @@ The thinking budget's soft close and the server's stop tables (think_soft, think
 
 Unified memory (integrated GPUs, Strix Halo, DGX Spark): one pool for experts and system
 
-- docs/SETTINGS.md: 3 rows: `MAYA_DS4_COPY_ALL`, `MAYA_DS4_UMA_FREE`, `MAYA_DS4_UMA_HEADROOM_GIB`
+- docs/SETTINGS.md: 4 rows: `MAYA_DS4_COPY_ALL`, `MAYA_DS4_UMA_CAP`, `MAYA_DS4_UMA_FREE`, `MAYA_DS4_UMA_HEADROOM_GIB`
 
 ### version-help
 
@@ -1637,6 +1637,7 @@ Each row of a setting table, by section: the names in its first cell, whose sett
 | `MAYA_ENGINE_STALL_S` | shared | server-engine-timing |
 | `MAYA_WATCHDOG_S` | shared | watchdog |
 | `MAYA_DS4_WATCHDOG_S` | ds4 | watchdog |
+| `MAYA_DS4_WAIT_S` | ds4 | ds4-internals |
 | `MAYA_HTTP_BACKLOG, MAYA_MAX_BODY_MIB` | shared | server-own |
 | `MAYA_ENGINE_QUIT_S` | shared | server-engine-timing |
 | `MAYA_ENGINE_WRAP_S` | shared | server-engine-timing |
@@ -1649,6 +1650,7 @@ Each row of a setting table, by section: the names in its first cell, whose sett
 | `MAYA_MODEL_MANAGEMENT` | shared | server-own |
 | `MAYA_IDLE_UNLOAD_S` | shared | server-own |
 | `MAYA_WEB_UI` | shared | server-own |
+| `MAYA_NO_OPEN` | shared | server-own |
 | `MAYA_VIDEO_MAX_FRAMES` | shared | vision |
 | `--expert-profile` | shared | expert-profile |
 | `--expert-profile-save` | shared | expert-profile |
@@ -1762,6 +1764,9 @@ Each row of a setting table, by section: the names in its first cell, whose sett
 | `DS4_CHUNK_PER_GROUP` | ds4 | ds4-internals |
 | `DS4_CHUNK_AUTO_MIN` | ds4 | ds4-internals |
 | `DS4_AI_RUN` | ds4 | ds4-internals |
+| `DS4_IO_IOCP` | ds4 | ds4-internals |
+| `DS4_IO_QD` | ds4 | ds4-internals |
+| `DS4_IO_QD_PRE` | ds4 | ds4-internals |
 
 #### DeepSeek: a long conversation's next turn (lent experts in RAM, prompt preparation by increment)
 
@@ -1807,6 +1812,9 @@ Each row of a setting table, by section: the names in its first cell, whose sett
 | `DS4_STORE_SPLIT` | ds4 | ssd-cache |
 | `DS4_STORE_FLOW` | ds4 | ssd-cache |
 | `DS4_STORE_AHEAD` | ds4 | ssd-cache |
+| `DS4_STORE_PIN` | ds4 | ssd-cache |
+| `DS4_STORE_PIN_GB` | ds4 | ssd-cache |
+| `DS4_PIN_HEADROOM_GB` | ds4 | ds4-internals |
 | `DS4_STORE_UNBUFFERED` | ds4 | ssd-cache |
 | `MAYA_DS4_AHEAD_EXL3` | ds4 | ssd-cache |
 
@@ -2065,6 +2073,7 @@ Each row of a setting table, by section: the names in its first cell, whose sett
 | `MAYA_DS4_COPY_PART_MIN` | ds4 | ds4-internals |
 | `MAYA_DS4_UMA_FREE` | ds4 | unified-memory |
 | `MAYA_DS4_UMA_HEADROOM_GIB` | ds4 | unified-memory |
+| `MAYA_DS4_UMA_CAP` | ds4 | unified-memory |
 
 #### DeepSeek: Engram prompt read-ahead
 
@@ -2486,34 +2495,45 @@ Each test in `maya.py`, `serve/server.py`, `serve/models.py`, in the order of th
 | `maya.py` | `exe_for_target` | `target == "maya-ling" [program]` | ling | launcher-server-command |
 | `maya.py` | `exe_for_target` | `target == "maya-qwen4moe" [program]` | qwen4moe | launcher-server-command |
 | `maya.py` | `intel_runs` | `family == "ik2" [family]` | ik2 | intel-sycl |
-| `maya.py` | `intel_runs` | `family in ("qwen4moe", "hy4") [family]` | hy4, qwen4moe | intel-sycl |
+| `maya.py` | `intel_runs` | `family in ("qwen4moe", "qwen3next", "hy4", "deepseek") [family]` | ds4, hy4, qwen4moe | intel-sycl |
 | `maya.py` | `intel_glm_asked` | `family == "glm" [family]` | maya | intel-sycl |
 | `maya.py` | `intel_glm_cfg` | `config_family(cfg) == "glm" [family]` | maya | intel-sycl |
-| `maya.py` | `choose_intel_model` | `len(picks) > 2 and config_family(prev) == "qwen4moe" [family]` | qwen4moe | intel-sycl |
-| `maya.py` | `choose_intel_model` | `config_family(prev) == "qwen4moe" or (runs and not prev) [family]` | qwen4moe | intel-sycl |
+| `maya.py` | `choose_intel_model` | `len(picks) > 2 and prev_fam == "qwen4moe" [family]` | qwen4moe | intel-sycl |
+| `maya.py` | `choose_intel_model` | `prev_fam == "qwen4moe" and QWEN4 in picks [family]` | qwen4moe | intel-sycl |
+| `maya.py` | `choose_intel_model` | `prev_fam == "qwen3next" and QWEN3NEXT in picks [family]` | - | intel-sycl |
+| `maya.py` | `choose_intel_model` | `prev_fam == "deepseek" and DS4 in picks [family]` | ds4 | intel-sycl |
 | `maya.py` | `compile_engine_intel` | `not WIN and target == "maya-qwen4moe" [program]` | qwen4moe | intel-sycl |
+| `maya.py` | `compile_engine_intel` | `target == "maya-ds4" [program]` | ds4 | intel-sycl |
+| `maya.py` | `compile_engine_intel` | `target == "maya-ds4" and aot [program]` | ds4 | intel-sycl |
+| `maya.py` | `compile_engine_intel` | `target == "maya-ds4" [program]` | ds4 | intel-sycl |
 | `maya.py` | `compile_engine_intel` | `target == "maya-hy4" [program]` | hy4 | intel-sycl |
-| `maya.py` | `compile_engine_intel` | `t != target and t in ("maya", "maya-ik2", "maya-hy4", "maya-qwen4moe") and was.get("backend") == "intel" and was.get("src") == src and exe_for_target(t).exists() [program]` | hy4, ik2, maya, qwen4moe | intel-sycl |
+| `maya.py` | `compile_engine_intel` | `t != target and t in ("maya", "maya-ik2", "maya-hy4", "maya-qwen4moe", "maya-ds4") and was.get("backend") == "intel" and was.get("src") == src and exe_for_target(t).exists() [program]` | ds4, hy4, ik2, maya, qwen4moe | intel-sycl |
 | `maya.py` | `compile_engine_intel` | `not WIN and target == "maya-qwen4moe" [program]` | qwen4moe | intel-sycl |
 | `maya.py` | `choose_gpus` | `family == "ik2" [family]` | ik2 | gpus |
-| `maya.py` | `choose_gpus` | `family == "qwen4moe" [family]` | qwen4moe | gpus |
-| `maya.py` | `choose_gpus` | `family == "qwen4moe" [family]` | qwen4moe | gpus |
+| `maya.py` | `choose_gpus` | `family in ("qwen4moe", "qwen3next") [family]` | qwen4moe | gpus |
+| `maya.py` | `choose_gpus` | `family == "qwen3next" [family]` | - | gpus |
+| `maya.py` | `choose_gpus` | `family == "qwen3next" [family]` | - | gpus |
+| `maya.py` | `choose_gpus` | `family == "qwen3next" [family]` | - | gpus |
+| `maya.py` | `choose_gpus` | `family in ("qwen4moe", "qwen3next") [family]` | qwen4moe | gpus |
 | `maya.py` | `choose_gpus` | `family == "minimax" [family]` | mm3 | gpus |
 | `maya.py` | `choose_gpus` | `family == "hy4" [family]` | hy4 | gpus |
 | `maya.py` | `check_pc` | `family == "deepseek" [family]` | ds4 | launcher-check-pc |
 | `maya.py` | `check_pc` | `family == "minimax" [family]` | mm3 | launcher-check-pc |
 | `maya.py` | `check_pc` | `family == "ik2" [family]` | ik2 | launcher-check-pc |
 | `maya.py` | `check_pc` | `family == "hy4" [family]` | hy4 | launcher-check-pc |
-| `maya.py` | `check_pc` | `family == "qwen4moe" [family]` | qwen4moe | launcher-check-pc |
+| `maya.py` | `check_pc` | `family in ("qwen4moe", "qwen3next") [family]` | qwen4moe | launcher-check-pc |
 | `maya.py` | `check_pc` | `family in ("ling", "qwen4moe") [family]` | ling, qwen4moe | launcher-check-pc |
+| `maya.py` | `check_pc` | `family == "deepseek" [family]` | ds4 | launcher-check-pc |
 | `maya.py` | `check_pc` | `family != "glm" [family]` | maya | launcher-check-pc |
+| `maya.py` | `check_pc` | `family == 'qwen3next' [family]` | - | launcher-check-pc |
 | `maya.py` | `check_pc` | `family == 'qwen4moe' [family]` | qwen4moe | launcher-check-pc |
 | `maya.py` | `check_pc` | `family == "qwen" [family]` | maya | launcher-check-pc |
-| `maya.py` | `check_pc` | `family == "qwen4moe" [family]` | qwen4moe | launcher-check-pc |
-| `maya.py` | `check_pc` | `family == "qwen4moe" [family]` | qwen4moe | launcher-check-pc |
+| `maya.py` | `check_pc` | `family in ("qwen4moe", "qwen3next") [family]` | qwen4moe | launcher-check-pc |
+| `maya.py` | `check_pc` | `family in ("qwen4moe", "qwen3next") [family]` | qwen4moe | launcher-check-pc |
+| `maya.py` | `check_pc` | `family == 'qwen3next' [family]` | - | launcher-check-pc |
 | `maya.py` | `check_pc` | `family == "hy4" [family]` | hy4 | launcher-check-pc |
-| `maya.py` | `check_pc` | `vram < 23 and not ds4 and not mm3 and family not in ("qwen", "qwen4moe", "hy4", "ik2", "ergo") [family]` | hy4, ik2, maya, qwen4moe | launcher-check-pc |
-| `maya.py` | `check_pc` | `hy4 or ik2 or family == "qwen4moe" [family]` | qwen4moe | launcher-check-pc |
+| `maya.py` | `check_pc` | `vram < 23 and not ds4 and not mm3 and family not in ("qwen", "qwen4moe", "qwen3next", "hy4", "ik2", "ergo") [family]` | hy4, ik2, maya, qwen4moe | launcher-check-pc |
+| `maya.py` | `check_pc` | `hy4 or ik2 or family in ("qwen4moe", "qwen3next") [family]` | qwen4moe | launcher-check-pc |
 | `maya.py` | `setup_title` | `FAMILY_TITLE.get(fam, Q.MODEL.get(fam, "")) [lookup]` | - | launcher-setup |
 | `maya.py` | `setup_title` | `Q.MODEL.get(fam, "") [lookup]` | - | launcher-setup |
 | `maya.py` | `parallel_ok` | `family == "ik2" [family]` | ik2 | parallel |
@@ -2525,6 +2545,7 @@ Each test in `maya.py`, `serve/server.py`, `serve/models.py`, in the order of th
 | `maya.py` | `check_parallel` | `family == "ik2" [family]` | ik2 | parallel |
 | `maya.py` | `check_parallel` | `family == "ling" [family]` | ling | parallel |
 | `maya.py` | `check_parallel` | `family == "qwen4moe" [family]` | qwen4moe | parallel |
+| `maya.py` | `check_parallel` | `family == "qwen3next" [family]` | - | parallel |
 | `maya.py` | `choose_model` | `getattr(a, "model_dir", None) and exl3_folder_family(a.model_dir) == "glm" [family]` | maya | launcher-setup |
 | `maya.py` | `refresh_mixed_builds` | `WIN or cfg.get("backend") != "hip" or cfg.get("mixed_gpus") is False or mixed_family(cfg) is None or \ not (ROOT / "build-cuda" / "MAYA-BUILD.json").exists() or cfg.get("mixed_exe") [family]` | - | mixed-vendors |
 | `maya.py` | `refresh_mixed_builds` | `{"deepseek": "maya-ds4", "qwen4moe": "maya-qwen4moe"}.get(mixed_family(cfg), "maya") [lookup]` | ds4, maya, qwen4moe | mixed-vendors |
@@ -2532,19 +2553,19 @@ Each test in `maya.py`, `serve/server.py`, `serve/models.py`, in the order of th
 | `maya.py` | `set_vram_reserve` | `family == "deepseek" [family]` | ds4 | vram-reserve |
 | `maya.py` | `set_vram_reserve` | `family in ("minimax", "ling") [family]` | ling, mm3 | vram-reserve |
 | `maya.py` | `set_vram_reserve` | `family == "hy4" [family]` | hy4 | vram-reserve |
-| `maya.py` | `set_vram_reserve` | `family == "qwen4moe" [family]` | qwen4moe | vram-reserve |
+| `maya.py` | `set_vram_reserve` | `family in ("qwen4moe", "qwen3next") [family]` | qwen4moe | vram-reserve |
 | `maya.py` | `add_profile` | `config_family(cfg) != "glm" [family]` | maya | expert-profile |
 | `maya.py` | `calibrate_config` | `config_family(cfg) == "deepseek" [family]` | ds4 | calibration |
 | `maya.py` | `calibrate_config` | `config_family(cfg) == "minimax" [family]` | mm3 | calibration |
 | `maya.py` | `calibrate_config` | `config_family(cfg) == "qwen" [family]` | maya | calibration |
 | `maya.py` | `calibrate_config` | `config_family(cfg) == "ling" [family]` | ling | calibration |
-| `maya.py` | `calibrate_config` | `config_family(cfg) == "qwen4moe" [family]` | qwen4moe | calibration |
+| `maya.py` | `calibrate_config` | `config_family(cfg) in ("qwen4moe", "qwen3next") [family]` | qwen4moe | calibration |
 | `maya.py` | `calibrate_config` | `config_family(cfg) == "hy4" [family]` | hy4 | calibration |
 | `maya.py` | `calibrate_config` | `config_family(cfg) == "ik2" [family]` | ik2 | calibration |
 | `maya.py` | `q4x_config_migrate` | `config_family(cfg) != "hy4" or res not in ("on", "off") or \ str(env.get(HY4_Q4X_ENV)) != ("1" if res == "on" else "0") [family]` | hy4 | launcher-other-families |
 | `maya.py` | `hy4_engine_drafting` | `config_family(cfg) == "hy4" [family]` | hy4 | drafting-mode |
 | `maya.py` | `needs_speed_calibration` | `config_family(cfg) == "hy4" [family]` | hy4 | calibration |
-| `maya.py` | `needs_speed_calibration` | `config_family(cfg) in ("qwen", "ik2", "qwen4moe") [family]` | ik2, maya, qwen4moe | calibration |
+| `maya.py` | `needs_speed_calibration` | `config_family(cfg) in ("qwen", "ik2", "qwen4moe", "qwen3next") [family]` | ik2, maya, qwen4moe | calibration |
 | `maya.py` | `needs_speed_calibration` | `config_family(cfg) in ("deepseek", "minimax") [family]` | ds4, mm3 | calibration |
 | `maya.py` | `needs_speed_calibration` | `config_family(cfg) == "minimax" [family]` | mm3 | calibration |
 | `maya.py` | `speed_calibration` | `config_family(cfg) == "qwen" [family]` | maya | calibration |
@@ -2570,26 +2591,30 @@ Each test in `maya.py`, `serve/server.py`, `serve/models.py`, in the order of th
 | `maya.py` | `server_command` | `config_family(cfg) == "ik2" [family]` | ik2 | launcher-server-command |
 | `maya.py` | `server_command` | `config_family(cfg) == "ling" [family]` | ling | launcher-server-command |
 | `maya.py` | `server_command` | `config_family(cfg) == "ergo" [family]` | - | launcher-server-command |
-| `maya.py` | `server_command` | `config_family(cfg) == "qwen4moe" [family]` | qwen4moe | launcher-server-command |
+| `maya.py` | `server_command` | `config_family(cfg) in ("qwen4moe", "qwen3next") [family]` | qwen4moe | launcher-server-command |
 | `maya.py` | `server_command` | `config_family(cfg) == "glm" [family]` | maya | launcher-server-command |
 | `maya.py` | `server_command` | `(ds4 or config_family(cfg) == "hy4") and pack is not None and (pack / PACK_SOURCES).exists() [family]` | hy4 | launcher-server-command |
 | `maya.py` | `server_command` | `{"deepseek": "DeepSeek's DSpark drafter", "minimax": "MiniMax's DSpark drafter", "hy4": "the MTP block or the DFly2 drafter"}.get( config_family(cfg), "DFlash2") [lookup]` | ds4, hy4, mm3 | launcher-server-command |
+| `maya.py` | `server_command` | `config_family(cfg) == "qwen4moe" [family]` | qwen4moe | launcher-server-command |
 | `maya.py` | `server_command` | `config_family(cfg) == "minimax" [family]` | mm3 | launcher-server-command |
 | `maya.py` | `server_command` | `config_family(cfg) == "hy4" [family]` | hy4 | launcher-server-command |
 | `maya.py` | `server_command` | `config_family(cfg) == "ik2" [family]` | ik2 | launcher-server-command |
 | `maya.py` | `server_command` | `config_family(cfg) == "qwen" [family]` | maya | launcher-server-command |
+| `maya.py` | `server_command` | `config_family(cfg) == "qwen3next" [family]` | - | launcher-server-command |
 | `maya.py` | `report` | `config_family(cfg) == "deepseek" [family]` | ds4 | launcher-bench |
 | `maya.py` | `report` | `config_family(cfg) == "minimax" [family]` | mm3 | launcher-bench |
 | `maya.py` | `report` | `config_family(cfg) == "hy4" [family]` | hy4 | launcher-bench |
 | `maya.py` | `report` | `config_family(cfg) == "ik2" [family]` | ik2 | launcher-bench |
-| `maya.py` | `bench_exe` | `{"deepseek": "maya-ds4", "minimax": "maya-mm3", "hy4": "maya-hy4", "ik2": "maya-ik2", "ling": "maya-ling", "qwen4moe": "maya-qwen4moe"}.get(config_family(cfg), "maya") [lookup]` | ds4, hy4, ik2, ling, maya, mm3, qwen4moe | launcher-bench |
+| `maya.py` | `bench_exe` | `{"deepseek": "maya-ds4", "minimax": "maya-mm3", "hy4": "maya-hy4", "ik2": "maya-ik2", "ling": "maya-ling", "qwen4moe": "maya-qwen4moe", "qwen3next": "maya-qwen4moe"}.get(config_family(cfg), "maya") [lookup]` | ds4, hy4, ik2, ling, maya, mm3, qwen4moe | launcher-bench |
 | `maya.py` | `bench_chat` | `family == "deepseek" [family]` | ds4 | launcher-bench |
 | `maya.py` | `bench_chat` | `family == "minimax" [family]` | mm3 | launcher-bench |
 | `maya.py` | `bench_chat` | `family == "hy4" [family]` | hy4 | launcher-bench |
 | `maya.py` | `bench_chat` | `family == "ik2" [family]` | ik2 | launcher-bench |
 | `maya.py` | `bench_chat` | `family == "ling" [family]` | ling | launcher-bench |
 | `maya.py` | `bench_chat` | `family == "qwen" [family]` | maya | launcher-bench |
-| `maya.py` | `bench_chat` | `family == "qwen4moe" [family]` | qwen4moe | launcher-bench |
+| `maya.py` | `bench_chat` | `family in ("qwen4moe", "qwen3next") [family]` | qwen4moe | launcher-bench |
+| `maya.py` | `bench_chat` | `family == "qwen3next" [family]` | - | launcher-bench |
+| `maya.py` | `bench_chat` | `family == "qwen3next" [family]` | - | launcher-bench |
 | `maya.py` | `bench_model_name` | `p.name in ("pack", "maya-hy4", "maya-ik2") or p.suffix == ".gguf" [program]` | hy4, ik2 | launcher-bench |
 | `maya.py` | `_set_up` | `intel and family == "glm" [family]` | maya | launcher-setup |
 | `maya.py` | `_set_up` | `FAMILY_TITLE.get(family, Q.MODEL.get(family, family)) [lookup]` | - | launcher-setup |
@@ -2604,6 +2629,7 @@ Each test in `maya.py`, `serve/server.py`, `serve/models.py`, in the order of th
 | `maya.py` | `_set_up` | `family == "ling" [family]` | ling | launcher-setup |
 | `maya.py` | `_set_up` | `family == "ergo" [family]` | - | launcher-setup |
 | `maya.py` | `_set_up` | `family == "qwen4moe" [family]` | qwen4moe | launcher-setup |
+| `maya.py` | `_set_up` | `family == "qwen3next" [family]` | - | launcher-setup |
 | `maya.py` | `set_up_ds4` | `config_family(c) == "deepseek" and c.get("backend", "cuda") == prev.get("backend", "cuda") and Q.config_key(c) == quant [family]` | ds4 | launcher-setup |
 | `maya.py` | `mm3_own_dir` | `quant != "exl3" or not model_dir or exl3_folder_family(model_dir) != "minimax" [family]` | mm3 | launcher-other-families |
 | `maya.py` | `hy4_room_due` | `not WIN or (cfg.get("backend") or "cuda") != "cuda" or Path(str(cfg.get("exe") or "")).stem.lower() != "maya-hy4" [program]` | hy4 | room-report |
@@ -2619,23 +2645,29 @@ Each test in `maya.py`, `serve/server.py`, `serve/models.py`, in the order of th
 | `maya.py` | `set_up_ling` | `config_family(prev) != "ling" [family]` | ling | launcher-setup |
 | `maya.py` | `set_up_qwen4moe` | `config_family(prev) != "qwen4moe" [family]` | qwen4moe | launcher-setup |
 | `maya.py` | `set_up_qwen4moe` | `config_family(prev) == "qwen4moe" [family]` | qwen4moe | launcher-setup |
+| `maya.py` | `qwen3next_choose_quant` | `prev and config_family(prev) == "qwen3next" [family]` | - | launcher-other-families |
+| `maya.py` | `set_up_qwen3next` | `config_family(prev) != "qwen3next" [family]` | - | launcher-setup |
 | `maya.py` | `model_option` | `family == "glm" [family]` | maya | launcher-setup |
 | `maya.py` | `model_option` | `family == "qwen" [family]` | maya | launcher-setup |
 | `maya.py` | `model_option` | `family == "ik2" [family]` | ik2 | launcher-setup |
 | `maya.py` | `model_option` | `family == "ergo" [family]` | - | launcher-setup |
 | `maya.py` | `model_option` | `family == "qwen4moe" [family]` | qwen4moe | launcher-setup |
+| `maya.py` | `model_option` | `family == "qwen3next" [family]` | - | launcher-setup |
 | `maya.py` | `model_option` | `family == "ling" [family]` | ling | launcher-setup |
+| `maya.py` | `model_option` | `family == "deepseek" and key == Q.DS4_1214_MODEL_KEY [family]` | ds4 | launcher-setup |
 | `maya.py` | `model_option` | `{"deepseek": (DS4, "ds4_quant"), "hy4": (HY4, "hy4_quant")}.get(family, (MM3, "mm3_quant")) [lookup]` | ds4, hy4 | launcher-setup |
 | `maya.py` | `main` | `config_family(cfg) != "deepseek" [family]` | ds4 | launcher-setup |
 | `maya.py` | `main` | `mixed_family(cfg) is None [family]` | - | launcher-setup |
 | `maya.py` | `main` | `config_family(cfg) != "deepseek" [family]` | ds4 | launcher-setup |
+| `maya.py` | `main` | `own_fam == "qwen4moe" [family]` | qwen4moe | launcher-setup |
+| `maya.py` | `main` | `own_fam == "qwen3next" [family]` | - | launcher-setup |
 | `maya.py` | `main` | `exl3_folder_family(a.model_dir) is None [family]` | - | launcher-setup |
 | `maya.py` | `main` | `config_family(prev) == "hy4" [family]` | hy4 | launcher-setup |
 | `serve/server.py` | `hy4_hot_file` | `pack.name == "maya-hy4" [program]` | hy4 | server-family |
 | `serve/server.py` | `<masked>Engine.__init__` | `Path(str(exe)).stem.lower() == "maya-hy4" [program]` | hy4 | server-family |
 | `serve/server.py` | `<masked>Engine.set_context` | `"--ctx" in args[:-1] and Path(str(exe)).name.startswith("maya-ling") [program]` | ling | server-family |
 | `serve/server.py` | `vision_plan` | `models.family(cfg) != "ik2" [family]` | ik2 | vision |
-| `serve/server.py` | `engine_args` | `len(gl) > 1 and models.family(cfg) == "qwen4moe" and cfg.get("backend") not in ("metal", "intel") [family]` | qwen4moe | layer-split |
+| `serve/server.py` | `engine_args` | `len(gl) > 1 and models.family(cfg) in ("qwen4moe", "qwen3next") and cfg.get("backend") not in ("metal", "intel") [family]` | qwen4moe | layer-split |
 | `serve/server.py` | `engine_args` | `len(gl) > 1 and "--layer-split" not in args and models.family(cfg) not in ("ik2", "ling", "ergo") [family]` | ik2, ling | layer-split |
 | `serve/server.py` | `child_env` | `models.family(cfg) == "glm" [family]` | maya | server-family |
 | `serve/server.py` | `child_env` | `models.family(cfg) == "hy4" [family]` | hy4 | server-family |
@@ -2648,14 +2680,18 @@ Each test in `maya.py`, `serve/server.py`, `serve/models.py`, in the order of th
 | `serve/server.py` | `main` | `len(gpu_list(cfg)) > 1 and models.family(cfg) == "ergo" [family]` | - | layer-split |
 | `serve/server.py` | `main` | `len(gpu_list(cfg)) > 1 and models.family(cfg) != "ik2" [family]` | ik2 | layer-split |
 | `serve/server.py` | `main` | `models.family(cfg) == "ik2" [family]` | ik2 | layer-split |
+| `serve/server.py` | `main` | `models.family(cfg) in ("qwen4moe", "qwen3next") [family]` | qwen4moe | layer-split |
 | `serve/server.py` | `main` | `models.family(cfg) == "ling" [family]` | ling | layer-split |
 | `serve/server.py` | `main` | `models.family(cfg) == "ling" and target_p.is_file() [family]` | ling | layer-split |
-| `serve/server.py` | `main` | `models.family(cfg) == "qwen4moe" [family]` | qwen4moe | layer-split |
+| `serve/server.py` | `main` | `models.family(cfg) in ("qwen4moe", "qwen3next") [family]` | qwen4moe | layer-split |
 | `serve/server.py` | `main` | `models.family(cfg) == "deepseek" [family]` | ds4 | layer-split |
-| `serve/models.py` | `pack_of` | `family(cfg) in ("ling", "qwen4moe") [family]` | ling, qwen4moe | models-family |
-| `serve/models.py` | `pack_of` | `not p and family(cfg) in ("ik2", "ling", "qwen4moe") and own_gguf and cfg.get("tokenizer") [family]` | ik2, ling, qwen4moe | models-family |
-| `serve/models.py` | `trained_context_of` | `family(cfg) in ("ling", "qwen4moe") and any(f in args[:-1] for f in ("--gguf", "--model", "-m")) [family]` | ling, qwen4moe | models-family |
+| `serve/models.py` | `pack_of` | `fam in ("ling", "qwen4moe", "qwen3next") [family]` | ling, qwen4moe | models-family |
+| `serve/models.py` | `pack_of` | `not p and fam in ("ik2", "ling", "qwen4moe", "qwen3next") and own_gguf and cfg.get("tokenizer") [family]` | ik2, ling, qwen4moe | models-family |
+| `serve/models.py` | `trained_context_of` | `family(cfg) in ("ling", "qwen4moe", "qwen3next") and any(f in args[:-1] for f in ("--gguf", "--model", "-m")) [family]` | ling, qwen4moe | models-family |
 | `serve/models.py` | `context_range` | `CONTEXT_TESTED.get(engine_kind, CONTEXT_TESTED_DEFAULT) [lookup]` | - | models-family |
+| `serve/models.py` | `qwen4moe_draft_of` | `family_name == "qwen3next" [family]` | - | models-family |
+| `serve/models.py` | `qwen4moe_draft_of` | `family_name == "qwen3next" [family]` | - | models-family |
+| `serve/models.py` | `qwen4moe_has_mtp` | `family(cfg) == "qwen3next" [family]` | - | models-family |
 | `serve/models.py` | `ablate_choice` | `fam not in ABLATE_FAMILIES or (fam == "glm" and cfg.get("backend") == "metal") or ( fam == "qwen4moe" and (cfg.get("backend") or "cuda") not in QWEN4MOE_ABLATE_BACKENDS) [family]` | ds4, ik2, maya, mm3, qwen4moe | ablation |
 | `serve/models.py` | `ablate_choice` | `fam == "qwen4moe" [family]` | qwen4moe | ablation |
 | `serve/models.py` | `ablate_choice` | `fam == "minimax" and (_int(flag(cfg.get("args") or [], "--tp"), 0) or 0) > 0 [family]` | mm3 | ablation |
@@ -2664,46 +2700,51 @@ Each test in `maya.py`, `serve/server.py`, `serve/models.py`, in the order of th
 | `serve/models.py` | `_choices` | `family(cfg) == "deepseek" [family]` | ds4 | models-family |
 | `serve/models.py` | `_choices` | `family(cfg) == "hy4" [family]` | hy4 | models-family |
 | `serve/models.py` | `_choices` | `family(cfg) == "ling" [family]` | ling | models-family |
+| `serve/models.py` | `_choices` | `family(cfg) == "qwen3next" [family]` | - | models-family |
 | `serve/models.py` | `_choices` | `family(cfg) == "qwen4moe" [family]` | qwen4moe | models-family |
 | `serve/models.py` | `_choices` | `family(cfg) == "ik2" and cfg.get("backend") == "intel" [family]` | ik2 | models-family |
 | `serve/models.py` | `_choices` | `family(cfg) == "ik2" [family]` | ik2 | models-family |
 | `serve/models.py` | `_choices` | `family(cfg) == "qwen" [family]` | maya | models-family |
-| `serve/models.py` | `settings_of` | `family(cfg) in ("ling", "qwen4moe") [family]` | ling, qwen4moe | models-family |
+| `serve/models.py` | `settings_of` | `family(cfg) in ("ling", "qwen4moe", "qwen3next") [family]` | ling, qwen4moe | models-family |
 | `serve/models.py` | `settings_of` | `family(cfg) == "minimax" [family]` | mm3 | models-family |
 | `serve/models.py` | `settings_of` | `family(cfg) == "hy4" [family]` | hy4 | models-family |
 | `serve/models.py` | `settings_of` | `family(cfg) == "ling" [family]` | ling | models-family |
-| `serve/models.py` | `settings_of` | `family(cfg) == "qwen4moe" [family]` | qwen4moe | models-family |
+| `serve/models.py` | `settings_of` | `family(cfg) in ("qwen4moe", "qwen3next") [family]` | qwen4moe | models-family |
+| `serve/models.py` | `settings_of` | `family(cfg) == "qwen3next" [family]` | - | models-family |
 | `serve/models.py` | `settings_of` | `family(cfg) == "ik2" [family]` | ik2 | models-family |
 | `serve/models.py` | `settings_of` | `family(cfg) == "qwen" [family]` | maya | models-family |
 | `serve/models.py` | `settings_of` | `family(cfg) == "deepseek" [family]` | ds4 | models-family |
 | `serve/models.py` | `apply` | `fam == "deepseek" [family]` | ds4 | models-family |
-| `serve/models.py` | `apply` | `{"minimax": MM3_KEYS, "deepseek": DS4_KEYS, "qwen": QWEN_KEYS, "hy4": HY4_KEYS, "ik2": IK2_KEYS, "ling": LING_KEYS, "qwen4moe": QWEN4MOE_KEYS, "ergo": ERGO_KEYS}.get(fam, GLM_KEYS) [lookup]` | ds4, hy4, ik2, ling, maya, mm3, qwen4moe | models-family |
+| `serve/models.py` | `apply` | `{"minimax": MM3_KEYS, "deepseek": DS4_KEYS, "qwen": QWEN_KEYS, "hy4": HY4_KEYS, "ik2": IK2_KEYS, "ling": LING_KEYS, "qwen4moe": QWEN4MOE_KEYS, "qwen3next": QWEN4MOE_KEYS, "ergo": ERGO_KEYS}.get(fam... [lookup]` | ds4, hy4, ik2, ling, maya, mm3, qwen4moe | models-family |
 | `serve/models.py` | `apply` | `fam == "qwen4moe" [family]` | qwen4moe | models-family |
+| `serve/models.py` | `apply` | `fam == "qwen3next" [family]` | - | models-family |
 | `serve/models.py` | `apply` | `fam == "hy4" [family]` | hy4 | models-family |
 | `serve/models.py` | `apply` | `fam == "ik2" [family]` | ik2 | models-family |
 | `serve/models.py` | `apply` | `fam == "ling" [family]` | ling | models-family |
-| `serve/models.py` | `apply` | `not isinstance(gpus, list) or not all(isinstance(g, int) and not isinstance(g, bool) and 0 <= g < 64 for g in gpus) or (not gpus and (fam != "qwen4moe" or gpus_of(cfg))) [family]` | qwen4moe | models-family |
-| `serve/models.py` | `apply` | `fam not in ("minimax", "hy4", "ik2", "qwen4moe", "ling") [family]` | hy4, ik2, ling, mm3, qwen4moe | models-family |
-| `serve/models.py` | `apply` | `fam == "qwen4moe" [family]` | qwen4moe | models-family |
+| `serve/models.py` | `apply` | `fam not in ("minimax", "hy4", "ik2", "qwen4moe", "qwen3next", "ling") [family]` | hy4, ik2, ling, mm3, qwen4moe | models-family |
+| `serve/models.py` | `apply` | `fam in ("qwen4moe", "qwen3next") [family]` | qwen4moe | models-family |
+| `serve/models.py` | `apply` | `fam == "qwen3next" [family]` | - | models-family |
+| `serve/models.py` | `apply` | `settings["draft"] == "mtp" and fam == "qwen4moe" [family]` | qwen4moe | models-family |
+| `serve/models.py` | `apply` | `fam == "qwen3next" [family]` | - | models-family |
 | `serve/models.py` | `apply` | `fam == "qwen" [family]` | maya | models-family |
 | `serve/models.py` | `apply` | `fam == "hy4" [family]` | hy4 | models-family |
 | `serve/models.py` | `apply` | `fam == "ling" [family]` | ling | models-family |
 | `serve/models.py` | `apply` | `fam == "ik2" [family]` | ik2 | models-family |
 | `serve/models.py` | `apply` | `fam == "minimax" [family]` | mm3 | models-family |
 | `serve/models.py` | `shown_settings` | `family(cfg) == "ik2" [family]` | ik2 | models-family |
-| `serve/models.py` | `describe` | `{"deepseek": "ds4", "minimax": "mm3", "ik2": "ik2", "ling": "ling", "qwen4moe": "qwen4moe", "hy4": "hy4-q4" if hy4_plain(cfg) else "hy4"}.get(family(cfg), "") [lookup]` | ds4, hy4, ik2, ling, mm3, qwen4moe | models-family |
+| `serve/models.py` | `describe` | `{"deepseek": "ds4", "minimax": "mm3", "ik2": "ik2", "ling": "ling", "qwen4moe": "qwen4moe", "qwen3next": "qwen3next", "hy4": "hy4-q4" if hy4_plain(cfg) else "hy4"}.get(family(cfg), "") [lookup]` | ds4, hy4, ik2, ling, mm3, qwen4moe | models-family |
 | `serve/models.py` | `describe` | `family(cfg) == "hy4" [family]` | hy4 | models-family |
 | `serve/models.py` | `describe` | `family(cfg) == "ik2" [family]` | ik2 | models-family |
 | `serve/models.py` | `describe` | `family(cfg) == "hy4" and not hy4_plain(cfg) [family]` | hy4 | models-family |
 | `serve/models.py` | `describe` | `family(cfg) == "hy4" [family]` | hy4 | models-family |
 | `serve/models.py` | `describe` | `family(cfg) == "ling" [family]` | ling | models-family |
-| `serve/models.py` | `describe` | `{"deepseek": DS4_CONTEXTS, "minimax": MM3_CONTEXTS, "qwen": QWEN_CONTEXTS, "hy4": hy4_fits, "ik2": IK2F.CONTEXTS, "ling": LING_CONTEXTS, "qwen4moe": QWEN4MOE_CONTEXTS}.get(family(cfg), CONTEXTS) [lookup]` | ds4, hy4, ik2, ling, maya, mm3, qwen4moe | models-family |
+| `serve/models.py` | `describe` | `{"deepseek": DS4_CONTEXTS, "minimax": MM3_CONTEXTS, "qwen": QWEN_CONTEXTS, "hy4": hy4_fits, "ik2": IK2F.CONTEXTS, "ling": LING_CONTEXTS, "qwen4moe": QWEN4MOE_CONTEXTS, "qwen3next": QWEN3NEXT_CONTEX... [lookup]` | ds4, hy4, ik2, ling, maya, mm3, qwen4moe | models-family |
 | `serve/models.py` | `vision_files` | `family(cfg) == "qwen4moe" [family]` | qwen4moe | models-family |
-| `serve/models.py` | `runs_from` | `family(cfg) == "qwen4moe" [family]` | qwen4moe | models-family |
-| `serve/models.py` | `delete_plan` | `family(cfg) == "qwen4moe" [family]` | qwen4moe | models-family |
-| `serve/models.py` | `delete_plan` | `family(cfg) == "qwen4moe" [family]` | qwen4moe | models-family |
-| `serve/models.py` | `delete_plan` | `family(cfg) == "qwen4moe" [family]` | qwen4moe | models-family |
-| `serve/models.py` | `delete_plan` | `family(cfg) != "qwen4moe" [family]` | qwen4moe | models-family |
+| `serve/models.py` | `runs_from` | `family(cfg) in ("qwen4moe", "qwen3next") [family]` | qwen4moe | models-family |
+| `serve/models.py` | `delete_plan` | `family(cfg) in ("qwen4moe", "qwen3next") [family]` | qwen4moe | models-family |
+| `serve/models.py` | `delete_plan` | `family(cfg) in ("qwen4moe", "qwen3next") [family]` | qwen4moe | models-family |
+| `serve/models.py` | `delete_plan` | `family(cfg) in ("qwen4moe", "qwen3next") [family]` | qwen4moe | models-family |
+| `serve/models.py` | `delete_plan` | `family(cfg) not in ("qwen4moe", "qwen3next") [family]` | qwen4moe | models-family |
 
 ## 5. maya-qwen4moe today
 
