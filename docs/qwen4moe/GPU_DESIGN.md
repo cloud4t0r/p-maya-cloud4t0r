@@ -565,7 +565,8 @@ struct gpu_backend_options {
     bool               mtp        = false;    // MTP block alongside (draft())
     bool               repeatable = false;    // canonical paths only (5.3)
     bool               graphs     = true;     // capture decode steps (6.3)
-    uint64_t           vram_reserve = 512ull << 20;  // bytes left free per device
+    uint64_t           vram_reserve = 512ull << 20;  // bytes left free per device (when vram_reserves is empty)
+    std::vector<uint64_t> vram_reserves;              // per-device bytes left free; empty: vram_reserve for all
     uint64_t           ram_experts  = 0;      // bytes of RAM for the expert tier (0: what the plan needs)
     int                lane_threads = 0;      // CPU lane threads (0: hardware threads − 1)
     int64_t            ple_cache_mb = -1;     // PLE row cache (4.10): -1 = min(512, RAM/16) MiB, 0 = none

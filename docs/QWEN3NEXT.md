@@ -135,7 +135,9 @@ drafting (Lookup or Off), prompt chunk and CPU threads. A download from the page
   another number changes it). The calibration store is `<model folder>/maya-qwen4moe/qwen4moe-calibration-<quant>.txt`
   (or `qwen4moe-calibration.txt`); the engine measures at its first start and keeps what it measures there.
 - **Defaults:** sampling temperature 1.0, top-p 0.95, top-k 20, min-p 0; no thinking mode (`reasoning_effort:
-  "none"`), matching its chat template.
+  "none"`), matching its chat template. The engine argument `--reserve-gb` takes one GiB value for every GPU or a
+  comma-separated list, one per selected GPU in order (`--reserve-gb 0.5,1.0` leaves 512 MiB free on device 0 and
+  1 GiB on device 1); the setup writes one value (3 GiB on AMD, or `--vram-reserve-mib N`).
 
 ## The APIs and limits
 

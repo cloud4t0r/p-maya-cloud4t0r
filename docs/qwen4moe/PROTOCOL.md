@@ -937,7 +937,7 @@ the turn token itself.
 
 ```
 maya-qwen4moe --serve --model <model.gguf> --max-context <N> [--kv f16|q8] [--drafting auto|on|off|mtp|lookup|mtp+lookup]
-              [--spec-min-p <p>] [--draft-ids <file>] [--gpus <list>] [--cpu-threads <N>] [--prefill-chunk <N>] [--reserve-gb <GB>]
+              [--spec-min-p <p>] [--draft-ids <file>] [--gpus <list>] [--cpu-threads <N>] [--prefill-chunk <N>] [--reserve-gb <GB>[,<GB>...]]
               [--profile <file>] [--cal-file <file>] [--parallel <N>] [--layer-split <v>] [--eos <id,...>]
 ```
 
@@ -968,7 +968,7 @@ family. Until then a config written with `--model` gets the fallback range, 4,09
 | `--cal-file <file>` | the calibration store (src/qwen4moe/q4_cal.h): read at start if it is there - `run` gives `--cpu-threads` and `--prefill-chunk` where they are not given, `drafting` gives `auto`'s choice - and written atomically after a measurement; a bad file is a WARNING, never a failure; tools/calibrate_qwen4moe.py fills it |
 | `--ignore-cal` | the store is neither read nor written (the flags' defaults are used) |
 | `--recalibrate` | measure again what the store has (`--drafting auto`) instead of reading the record |
-| `--gpus`, `--reserve-gb`, `--layer-split`, `--profile` | accepted and ignored on the CPU path (one stderr line) |
+| `--gpus`, `--reserve-gb`, `--layer-split`, `--profile` | accepted and ignored on the CPU path (one stderr line). `--reserve-gb` takes one GiB value for every card or a comma-separated list, one per selected device in order (`0.5,1.0` leaves 512 MiB free on device 0 and 1 GiB on device 1); `0` in a list entry means the backend default (512 MiB) |
 | `--parallel <N>` | conversations at once: N > 1 runs N of them, a sequence each, and READY carries `multi=<N>` (3.4) |
 | `--eos <id,...>` | replaces the end set (4.4; default: llama.cpp's set for the vocabulary) |
 | `--vram-reserve-mib <MiB>`, `--expert-cache auto|<N>`, `--kv-streaming on|off`, `--kv-resident <N>`, `--dflash <file>` | GLM's flags the Models page may write (1.1): taken with their value and ignored, one stderr line each |

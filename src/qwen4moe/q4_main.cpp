@@ -272,7 +272,7 @@ struct args {
     std::vector<int>         gpus_wanted;      // --gpus' ids: the cards this start computes on
     bool                     layer_split_given = false;
     std::vector<int>         layer_split_vals; // --layer-split manual counts or boundaries (empty: auto)
-    double                   vram_gb = 0.0;    // --reserve-gb: VRAM left free on each card, GiB (0: backend default)
+    std::vector<double>      vram_gbs;         // --reserve-gb: VRAM left free per card, GiB list (empty: default)
     std::vector<std::string> glm_only;  // GLM's flags the Models page may write (PROTOCOL.md 1.1): ignored
     // the one-shot greedy mode (q4_modes): --ids / --prompt-ids, --tokens, -n, --dump-logits; --repeatable
     bool                 ids_mode   = false;
@@ -365,7 +365,9 @@ const char * const USAGE =
     "  --ablate-scale F         the strength (default: the file's maya.ablate.scale, else 1)\n"
     "  --parallel N             conversations at once, a sequence each (default 1; a GEN then carries rid=<id>)\n"
     "  --prompt-cache N         restore points kept per conversation, 0..64 (default MAYA_Q4_SNAPSHOTS, 8)\n"
-    "  --gpus L, --reserve-gb G, --layer-split V   GPU placement: card ids (0,1), reserve per card in GiB, layer split\n"
+    "  --gpus L, --reserve-gb G[,G], --layer-split V\n"
+    "                                    GPU placement: card ids (0,1), reserve per card in GiB (one value or one per card,\n"
+    "                                    e.g. 0.5,1.0), layer split\n"
     "                                              (auto, per-card counts like 20,20, or split boundaries; unused on CPU)\n"
     "  --profile F              the expert profile (a GPU backend's; the CPU backend keeps none, ignored)\n"
     "  --vram-reserve-mib N, --expert-cache V, --kv-streaming V, --kv-resident N, --dflash F\n"
@@ -753,12 +755,24 @@ std::string parse_args(int argc, char ** argv, args & a) {
                 return f + " needs a value";
             }
             if (f == "--reserve-gb") {
-                char *       end = nullptr;
-                const double g   = std::strtod(v.c_str(), &end);
-                if (v.empty() || end != v.c_str() + v.size() || !(g >= 0.0)) {
-                    return "--reserve-gb needs a number of GB, 0 or more";
+                a.vram_gbs.clear();
+                size_t at = 0;
+                while (at <= v.size()) {
+                    const size_t comma = v.find(',', at);
+                    const std::string one =
+                        v.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
+                    char *       end = nullptr;
+                    const double g   = std::strtod(one.c_str(), &end);
+                    if (one.empty() || end != one.c_str() + one.size() || !(g >= 0.0) || !std::isfinite(g)) {
+                        return "--reserve-gb needs a number of GB, 0 or more (or a comma-separated list, one per "
+                               "card: 0.5,1.0)";
+                    }
+                    a.vram_gbs.push_back(g);
+                    if (comma == std::string::npos) {
+                        break;
+                    }
+                    at = comma + 1;
                 }
-                a.vram_gb = g;      // (the plan leaves this much of the card free: q4_dev.h vram_reserve)
             }
             if (f == "--gpus") {
                 std::vector<int> ids;
@@ -1221,14 +1235,26 @@ int run(int argc, char ** argv) {
             g.mtp           = mtp;
             g.repeatable    = a.repeatable;  // the canonical paths only
             g.verify_window = with_win ? 8 : 0;
-            if (a.vram_gb > 0.0) {   // (--reserve-gb: the memory the plan must leave free on the card)
-                g.vram_reserve = (uint64_t) (a.vram_gb * (double) (1u << 30));
+            uint64_t auto_reserve = g.vram_reserve;
+            if (!a.vram_gbs.empty()) {   // (--reserve-gb: per card, or one value for every card)
+                if (a.vram_gbs.size() == 1) {
+                    if (a.vram_gbs[0] > 0.0) {
+                        g.vram_reserve = auto_reserve = (uint64_t) (a.vram_gbs[0] * (double) (1u << 30));
+                    }
+                } else {
+                    g.vram_reserves.reserve(a.vram_gbs.size());
+                    for (const double gb : a.vram_gbs) {
+                        const uint64_t bytes = (uint64_t) (gb * (double) (1u << 30));
+                        g.vram_reserves.push_back(bytes > 0 ? bytes : g.vram_reserve);
+                        auto_reserve = std::max(auto_reserve, bytes);
+                    }
+                }
             }
             if (!a.gpus_wanted.empty()) {
                 g.devices = a.gpus_wanted;
             } else if (!a.layer_split_given) {
                 const uint64_t need = q4_estimate_model_vram(mm, g.n_ctx, g.n_seq_max, g.kv_type, g.mtp);
-                g.devices           = q4_auto_select_devices(q4::probe_gpu_devices(), need, g.vram_reserve);
+                g.devices           = q4_auto_select_devices(q4::probe_gpu_devices(), need, auto_reserve);
             }
             g.layer_counts = a.layer_split_vals;
             if (!a.ignore_cal) {  // what the backend measures on this PC at its start is kept with the rest

@@ -635,6 +635,13 @@ q4_mem_split q4_mem_plan(const q4::model & m, q4w_options wo, const q4_dev_info 
 q4_mem_split_multi q4_mem_plan_multi(const q4::model & m, q4w_options wo, const std::vector<q4_dev_info> & dis,
                                      uint64_t vram_reserve, uint64_t ram_experts_opt,
                                      const std::vector<q4_mem_need> & needs, const q4_mem_knobs & k, q4w_plan & plan) {
+    std::vector<uint64_t> reserves(dis.size(), vram_reserve);
+    return q4_mem_plan_multi(m, std::move(wo), dis, reserves, ram_experts_opt, needs, k, plan);
+}
+
+q4_mem_split_multi q4_mem_plan_multi(const q4::model & m, q4w_options wo, const std::vector<q4_dev_info> & dis,
+                                     const std::vector<uint64_t> & vram_reserves, uint64_t ram_experts_opt,
+                                     const std::vector<q4_mem_need> & needs, const q4_mem_knobs & k, q4w_plan & plan) {
     const int n_dev = (int) dis.size();
     if (n_dev < 1 || (int) needs.size() != n_dev) {
         throw error("q4_mem_plan_multi: device and memory-need counts do not match");
@@ -650,7 +657,10 @@ q4_mem_split_multi q4_mem_plan_multi(const q4::model & m, q4w_options wo, const 
     s.pin_budget = q4::os::pin_budget_for(mi).bytes;
     bool any_integrated = false;
     for (int d = 0; d < n_dev; ++d) {
-        s.usable[(size_t) d] = q4_dev_usable(dis[(size_t) d], vram_reserve, mi, k.cap_for(d));
+        const uint64_t reserve = vram_reserves.empty() ? 0
+                                                       : vram_reserves[(size_t) d < vram_reserves.size()
+                                                                           ? (size_t) d : vram_reserves.size() - 1];
+        s.usable[(size_t) d] = q4_dev_usable(dis[(size_t) d], reserve, mi, k.cap_for(d));
         any_integrated       = any_integrated || dis[(size_t) d].integrated;
     }
 
