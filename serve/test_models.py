@@ -1200,17 +1200,21 @@ class PageValidity(unittest.TestCase):
         src = (ROOT / "serve/web/models.js").read_text(encoding="utf-8")
         parts = [re.search(pat, src, re.S).group(0) for pat in (
             r"const NUMS = \[.*?\];", r"const DECS = \[.*?\];", r"const whole = [^\n]*;",
-            r"const decimal = [^\n]*;", r"function badField\(k, v\) \{.*?\n\}")]
+            r"const decimal = [^\n]*;", r"const decimalList = .*?;",
+            r"function badField\(k, v, family\) \{.*?\n\}")]
         script = "\n".join(parts) + """
 const r = {auto: badField("tp", "auto"), two: badField("tp", "2"), empty: badField("tp", ""), zero: badField("tp", 0),
   word: badField("tp", "fast"), ctxAuto: badField("context", "auto"), other: badField("prefill_chunk", "x"),
-  dec: badField("reserve_gb", "1.5"), decBad: badField("reserve_gb", "a")};
+  dec: badField("reserve_gb", "1.5"), decBad: badField("reserve_gb", "a"),
+  list: badField("reserve_gb", "0.5,1.0", "qwen3next"), listBad: badField("reserve_gb", "0.5,", "qwen3next"),
+  listOther: badField("reserve_gb", "0.5,1.0", "ling")};
 console.log(JSON.stringify(r));"""
         out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=60)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(json.loads(out.stdout), {"auto": False, "two": False, "empty": False, "zero": False,
                                                   "word": True, "ctxAuto": True, "other": True,
-                                                  "dec": False, "decBad": True})
+                                                  "dec": False, "decBad": True, "list": False, "listBad": True,
+                                                  "listOther": True})
 
 
 class Served(unittest.TestCase):

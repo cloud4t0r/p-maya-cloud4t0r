@@ -170,6 +170,22 @@ class Writing(Base):
                          ["131072", None, "f16", "lookup", None, None, None])
         self.assertEqual(back["gpu"], [0])
 
+    def test_per_gpu_vram_reserve_lists(self):
+        setup_config(self.root, self.models)
+        _, cfg = setup_config(self.root, self.models, gpus=(0, 1))
+        cfg["args"] += ["--reserve-gb", "0.5,1.0"]
+        self.assertEqual(M.settings_of(cfg)["reserve_gb"], "0.5,1.0")
+        self.assertEqual(M.apply(cfg, M.shown_settings(cfg))["args"], cfg["args"])
+        out = M.apply(cfg, {"reserve_gb": "0.5, 1.5"})
+        self.assertEqual(M.flag(out["args"], "--reserve-gb"), "0.5,1.5")
+        self.assertEqual(M.apply(out, M.shown_settings(out))["args"], out["args"])
+        self.assertEqual(M.flag(M.apply(cfg, {"reserve_gb": 2.5})["args"], "--reserve-gb"), "2.5")
+        self.assertEqual(M.flag(M.apply(cfg, {"reserve_gb": "0.5"})["args"], "--reserve-gb"), "0.5")
+        self.assertNotIn("--reserve-gb", M.apply(cfg, {"reserve_gb": ""})["args"])
+        for bad in ("0.5,", "x", "0.5,65", True):
+            with self.assertRaises(ValueError, msg=bad):
+                M.apply(cfg, {"reserve_gb": bad})
+
     def test_what_it_does_not_have_yet(self):
         setup_config(self.root, self.models)
         path, cfg = setup_config(self.root, self.models)

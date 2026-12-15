@@ -732,7 +732,8 @@ def settings_of(cfg: dict) -> dict:
         out.update(images=False if family(cfg) == "qwen3next" else qwen4moe_pictures(cfg), parallel=1, kv=kv,
                    draft="none" if cfg.get("backend") == "intel" else
                    qwen4moe_draft_of(args, family(cfg)),
-                   reserve_gb=_float(flag(args, "--reserve-gb")), prefill_chunk=_int(flag(args, "--prefill-chunk")),
+                   reserve_gb=_reserve_shown(flag(args, "--reserve-gb")),
+                   prefill_chunk=_int(flag(args, "--prefill-chunk")),
                    cpu_threads=_int(flag(args, "--cpu-threads")))
         return out
     if family(cfg) == "ik2":                           # (maya-ik2's own defaults where the config names none)
@@ -835,6 +836,40 @@ def _dec(s: dict, key: str, lo: float, hi: float, what: str):
     if not lo <= v <= hi:
         raise ValueError(f"{what}: from {lo:g} to {hi:g}")
     return v
+
+
+def _dec_list(v, lo: float, hi: float, what: str):
+    """A decimal setting, or a comma-separated list of them (one per GPU): None where empty, else its values as text."""
+    if v is None or v == "":
+        return None
+    if isinstance(v, bool):
+        raise ValueError(f"{what}: a number, please")
+    if isinstance(v, (int, float)):
+        text = [f"{v:g}"]
+    elif isinstance(v, str):
+        text = [x.strip() for x in v.split(",")]
+        if any(not x for x in text):
+            raise ValueError(f"{what}: a number, or comma-separated numbers, please")
+    else:
+        raise ValueError(f"{what}: a number, please")
+    for x in text:
+        f = _float(x)
+        if f is None:
+            raise ValueError(f"{what}: a number, please")
+        if not lo <= f <= hi:
+            raise ValueError(f"{what}: from {lo:g} to {hi:g}")
+    return text
+
+
+def _reserve_shown(v):
+    """--reserve-gb as the page shows it: a number for one value, "0.5,1.0" for a per-GPU list, None when unset."""
+    try:
+        parts = _dec_list(v, 0, 64, "VRAM kept free")
+    except ValueError:
+        return None
+    if parts is None:
+        return None
+    return float(parts[0]) if len(parts) == 1 else ",".join(parts)
 
 
 def apply(cfg: dict, settings: dict) -> dict:
@@ -956,8 +991,8 @@ def apply(cfg: dict, settings: dict) -> dict:
                                  else "Drafting: auto, MTP or none")
             args = set_flag(args, "--drafting", {"auto": "auto", "mtp": "mtp", "lookup": "lookup"}.get(
                 settings["draft"], "off"))
-        v = _dec(s, "reserve_gb", 0, 64, "VRAM kept free")
-        args = set_flag(args, "--reserve-gb", f"{v:g}") if v is not None else drop_flag(args, "--reserve-gb")
+        vals = _dec_list(s.get("reserve_gb"), 0, 64, "VRAM kept free")
+        args = set_flag(args, "--reserve-gb", ",".join(vals)) if vals is not None else drop_flag(args, "--reserve-gb")
         for key, name, lo, hi, what in (("prefill_chunk", "--prefill-chunk", 16, 65536, "Prompt chunk"),
                                         ("cpu_threads", "--cpu-threads", 1, 512, "CPU threads")):
             v = _num(s, key, lo, hi, what)

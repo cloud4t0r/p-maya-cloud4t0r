@@ -204,8 +204,9 @@ function closeEditor() {
 const NUMS = ["context", "parallel", "reserve_mib", "expert_cache", "prefill", "kv_resident", "tp", "prefill_chunk", "cpu_threads"];
 const DECS = ["reserve_gb", "cache_gb", "dspark_conf"];   // (a decimal: 0.7, 1.5)
 // a number field that is not a number (tp also takes "auto", Hy4-Flash's default: the server writes no flag for it)
-function badField(k, v) {
+function badField(k, v, family) {
   if (k === "tp" && v === "auto") return false;
+  if (k === "reserve_gb" && (family === "qwen4moe" || family === "qwen3next")) return !decimalList(v);
   return (NUMS.includes(k) && !whole(v)) || (DECS.includes(k) && !decimal(v));
 }
 function toSend(d) {
@@ -280,6 +281,8 @@ async function reloadContext(n) {
 
 const whole = (v) => v === "" || v == null || /^\s*\d+\s*$/.test(String(v));
 const decimal = (v) => v === "" || v == null || /^\s*(\d+\.?\d*|\.\d+)\s*$/.test(String(v));
+const decimalList = (v) => v === "" || v == null ||
+  String(v).split(",").every((x) => x.trim() !== "" && decimal(x.trim()));
 
 function Row({label, flag, hint, changed, children, below, warn}) {
   return html`<div class="mdl-field">
@@ -299,6 +302,9 @@ const Num = ({label, value, ph, unit, on}) => html`<span class="mdl-num">
 const Dec = ({label, value, ph, unit, on}) => html`<span class="mdl-num">
   <input class=${`input input--num${decimal(value) ? "" : " is-bad"}`} inputmode="decimal" aria-label=${label} value=${value ?? ""}
     placeholder=${ph} onInput=${(e) => on(e.target.value.replace(",", "."))}/>${unit ? html`<span>${unit}</span>` : null}</span>`;
+const DecList = ({label, value, ph, unit, on}) => html`<span class="mdl-num">
+  <input class=${`input input--num${decimalList(value) ? "" : " is-bad"}`} inputmode="text" aria-label=${label} value=${value ?? ""}
+    placeholder=${ph} onInput=${(e) => on(e.target.value)}/>${unit ? html`<span>${unit}</span>` : null}</span>`;
 // a drafter's confidence floor (DeepSeek's and MiniMax's --dspark-conf), shown while it drafts
 const draftConf = (d, ch, dflt) => (d.draft === "dspark" ? html`<${Row} label="Draft confidence" flag="--dspark-conf" changed=${ch("dspark_conf")}
   hint=${`A draft is checked only while the drafter's confidence in it is at least this, from 0 to 1. Lower checks more drafts. Empty: the engine's ${dflt}.`}
@@ -727,9 +733,9 @@ function qwen4moeFields(m, d, s, ch, gpus) {
         : "Coming soon: Qwen4-35B-A3B answers one request at a time for now."}/>`]},
     {label: "GPUs and memory", rows: [gpus,
       html`<${Row} label="VRAM kept free" flag="--reserve-gb" changed=${ch("reserve_gb")}
-        hint=${"Per GPU, beyond the engine's plan: for the driver, the desktop and other programs. Empty: the engine's own." + (cpu ? ` ${QWEN4MOE_CPU}` : "")}
-        warn=${decimal(d.reserve_gb) ? null : "A number of GB, or empty for the default."}>
-        <${Dec} label="VRAM kept free" value=${d.reserve_gb} ph="default" unit="GB / GPU" on=${(v) => setDraft({reserve_gb: v})}/><//>`,
+        hint=${"Per GPU, beyond the engine's plan: for the driver, the desktop and other programs. One number for all GPUs, or a comma-separated list per GPU (0.5,1.0). Empty: the engine's own." + (cpu ? ` ${QWEN4MOE_CPU}` : "")}
+        warn=${decimalList(d.reserve_gb) ? null : "A number of GB, a comma-separated list per GPU (0.5,1.0), or empty for the default."}>
+        <${DecList} label="VRAM kept free" value=${d.reserve_gb} ph="default" unit="GB / GPU" on=${(v) => setDraft({reserve_gb: v})}/><//>`,
       html`<${Row} label="KV cache" flag="--kv" changed=${ch("kv")}
         hint=${cpu ? (q3n
             ? `The attention cache's format on a GPU: F16, its default, or Q8. The CPU backend keeps it in RAM at full precision (FP32) whatever this says.`
@@ -831,7 +837,7 @@ function Editor({m}) {
   const keys = Object.keys(s);
   const changed = keys.filter((k) => !same(sent[k], s[k]));
   const envChanged = !same(sent.env, s.env);
-  const bad = Object.entries(d).some(([k, v]) => badField(k, v));
+  const bad = Object.entries(d).some(([k, v]) => badField(k, v, m.family));
   const canSave = changed.length > 0 && !bad && !MS.check && !MS.saving && !MS.restart;
   const restarts = m.running && MS.data.restarts;
   // (the running model's context size alone, on a server that reloads it in place: Settings' reload, not a restart)
