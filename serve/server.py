@@ -5334,7 +5334,8 @@ class Service:
         code = ("```" in text or "\ndef " in text or "\nclass " in text or text.count("\n    ") >= 8)
         words = ("recopie", "répète", "repete", "exactement", "identique", "verbatim", "tel quel",
                  "copy", "repeat", "replicate", "corrige", "fix", "réécris", "reecris", "rewrite",
-                 "patch", "modifie", "refactor", "renomme", "adapte", "update")
+                 "patch", "modifie", "refactor", "renomme", "adapte", "update",
+                 "test unitaire", "unit test", "unit tests")
         tune["suffix_draft"] = 12 if (code and any(w in text for w in words)) else 0
         return {**(sampling or {}), "strata_tune": tune}
 
