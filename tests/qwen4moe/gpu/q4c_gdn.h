@@ -18,6 +18,7 @@
 struct q4c_gdn_dims {
     int Hk = 0, Hv = 0, S = 0, dc = 0;
     float eps = 1e-6f;
+    int kh_div = 0;  // 0: value head h reads key head h % Hk (qwen4exp); 1: h / (Hv / Hk) (qwen3next)
     int kd() const { return Hk * S; }
     int vd() const { return Hv * S; }
     int cd() const { return 2 * Hk * S + Hv * S; }
@@ -88,7 +89,7 @@ inline void q4c_gdn_scan(const q4c_gdn_dims & d, int T, const float * x, const f
     const int   S = d.S, kd = d.kd(), cd = d.cd(), vd = d.vd();
     const float scale = 1.0f / std::sqrt((float) S);
     for (int h = h0; h < (h1 < 0 ? d.Hv : h1); ++h) {
-        const int kh = h % d.Hk;
+        const int kh = d.kh_div ? h / (d.Hv / d.Hk) : h % d.Hk;
         for (int j = 0; j < S; ++j) {
             float * m = state + ((size_t) h * S + j) * S;
             for (int t = 0; t < T; ++t) {

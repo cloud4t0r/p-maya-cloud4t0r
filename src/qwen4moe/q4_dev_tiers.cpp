@@ -343,6 +343,29 @@ std::vector<int> q4_auto_select_devices(const std::vector<q4_dev_info> & probed,
     return picked.empty() ? std::vector<int>{0} : picked;
 }
 
+std::vector<uint64_t> q4_expert_profile_merge(const std::vector<uint64_t> & prior, const std::vector<uint64_t> & counts,
+                                              uint64_t added_picks, uint32_t n_planned) {
+    if (prior.size() != counts.size() || prior.empty()) {
+        return counts;
+    }
+    uint64_t psum = 0;
+    for (uint64_t v : prior) {
+        psum += v;
+    }
+    const uint64_t np   = n_planned > 0 ? (uint64_t) n_planned : 1;
+    const double   pav  = (double) psum / (double) np;
+    const double   aav  = (double) added_picks / (double) np;
+    const double   fade = pav > 0.0 ? std::max(0.5, 1.0 - 0.5 * (aav / pav)) : 0.5;
+    std::vector<uint64_t> out(counts.size());
+    for (size_t x = 0; x < counts.size(); ++x) {
+        const uint64_t half = prior[x] / 2;  // seed_counts' integer halving
+        const uint64_t add  = counts[x] >= half ? counts[x] - half : 0;
+        const uint64_t kept = fade >= 1.0 ? prior[x] : (uint64_t) ((long double) prior[x] * (long double) fade);
+        out[x] = kept + add;
+    }
+    return out;
+}
+
 std::vector<uint32_t> q4_expert_hot_order(const std::string & path, uint32_t n_planned, uint32_t n_expert) {
     std::vector<uint32_t> order;
     if (path.empty() || n_expert == 0) {
@@ -871,7 +894,7 @@ void q4_expert_tiers::build(int32_t T_cap, const std::vector<uint32_t> & hot, in
     // SYCL Level Zero on WSL2 supports full multi-GiB pinned host USM (aligned_alloc_host) with zero-copy GPU reads
     // and full cached CPU bandwidth, so it stays on the standard pinned RAM tier unless MAYA_Q4_WSL2_UNPIN=1 is set.
     const bool   wsl2_unpin  = (is_wsl2 && pin_cap_ == UINT64_MAX && (!sycl_be || force_unpin));
-    use_swap_pin_            = (is_wsl2 && sycl_be && plan_.drop_mmap);
+    use_swap_pin_            = true;  // (swap_pair tries a pinned host staging buffer; a refusal falls back)
     if (wsl2_unpin) {
         unpinned_.assign(n_all, 0);
     }
@@ -1087,24 +1110,7 @@ bool q4_expert_tiers::profile_save(std::string * why) const {
         // session actually added use: a probe or a crash must not decay the learned profile.  With new picks, the
         // old profile loses weight in proportion to the new use (a full session fades it by half, a tiny one keeps
         // almost all of it), and the session's picks are added on top.
-        std::vector<uint64_t> out = counts_;
-        if (prior_counts_.size() == counts_.size() && !prior_counts_.empty()) {
-            uint64_t psum = 0;
-            for (uint64_t v : prior_counts_) {
-                psum += v;
-            }
-            const uint64_t np  = n_planned_ > 0 ? (uint64_t) n_planned_ : 1;
-            const double   pav = (double) psum / (double) np;
-            const double   aav = (double) added_picks_ / (double) np;
-            const double   fade = pav > 0.0 ? std::max(0.5, 1.0 - 0.5 * (aav / pav)) : 0.5;
-            for (size_t x = 0; x < counts_.size(); ++x) {
-                const uint64_t half = prior_counts_[x] / 2;  // seed_counts' integer halving
-                const uint64_t add  = counts_[x] >= half ? counts_[x] - half : 0;
-                const uint64_t kept = fade >= 1.0 ? prior_counts_[x]
-                                                  : (uint64_t) ((long double) prior_counts_[x] * (long double) fade);
-                out[x] = kept + add;
-            }
-        }
+        const std::vector<uint64_t> out = q4_expert_profile_merge(prior_counts_, counts_, added_picks_, n_planned_);
         q4_expert_profile_write(profile_out, n_planned_, n_expert_, out, carried_, profile_layers);
     } catch (const std::exception & e) {
         if (why != nullptr) {
@@ -1568,100 +1574,69 @@ bool q4_expert_tiers::swap_pair(const q4_launch & l, int ia, uint32_t a, int ib,
     if (a_unp) {
         evict_ring(xa);
     }
-    const auto t0     = clk::now();
-    double     upload = 0.0;
-    bool       batched_pin = plan_.drop_mmap && use_swap_pin_ && !ta.empty();
-    size_t     total_pin   = 0;
-    if (batched_pin) {
-        for (size_t k = 0; k < ta.size(); ++k) {
-            if (!tabs_[tb[k]].t->is_fitq()) {
-                batched_pin = false;
-                break;
-            }
-            total_pin += (size_t) rup(tabs_[ta[k]].t->expert_size(a), 256);
-        }
+    double upload      = 0.0;
+    size_t total_stage = 0;
+    for (size_t k = 0; k < ta.size(); ++k) {
+        total_stage += (size_t) rup(tabs_[ta[k]].t->expert_size(a), 256);
     }
-    if (batched_pin) {
-        if (swap_pin_bytes_ < total_pin) {
+    if (total_stage == 0) {
+        return false;
+    }
+    // Swap b out of VRAM into a host staging buffer and a into its slot with one queue sync, then copy b into
+    // a's RAM slot.  The old path uploaded a and read b back from the mapped model file one tensor at a time with a
+    // sync each, which cost ~2 ms on Linux/HIP and kept placement from following a new workload; reading b from the
+    // VRAM slot is always valid (even when drop_mmap released the file's pages) and one sync covers all tensors.
+    uint8_t * stage = nullptr;
+    if (use_swap_pin_) {
+        if (swap_pin_bytes_ < total_stage) {
             if (swap_pin_ != nullptr) {
                 ops_.release(0, swap_pin_, q4_mem::host_pinned);
                 swap_pin_       = nullptr;
                 swap_pin_bytes_ = 0;
             }
-            const size_t want = std::max<size_t>(total_pin, 4u << 20);
+            const size_t want = std::max<size_t>(total_stage, 4u << 20);
             try {
                 swap_pin_       = static_cast<uint8_t *>(ops_.alloc(0, want, q4_mem::host_pinned));
                 swap_pin_bytes_ = want;
             } catch (...) {
                 use_swap_pin_ = false;
-                batched_pin   = false;
             }
         }
-        if (batched_pin && swap_pin_ != nullptr) {
-            const auto u0  = clk::now();
-            size_t     off = 0;
-            for (size_t k = 0; k < ta.size(); ++k) {
-                table &         A    = tabs_[ta[k]];
-                table &         B    = tabs_[tb[k]];
-                const uint64_t  sb   = A.t->expert_size(a);
-                uint8_t * const ram  = const_cast<uint8_t *>(host_ptr(A, a));
-                uint8_t * const vram = const_cast<uint8_t *>(B.addr[b]);
-                ops_.copy(l, swap_pin_ + off, vram, (size_t) sb);  // D2H b's exact bytes out of VRAM
-                ops_.copy(l, vram, ram, (size_t) sb);              // H2D a's bytes into VRAM
-                off += (size_t) rup(sb, 256);
-            }
-            ops_.sync(l);
-            // This batched sync moves two experts over the bus (D2H b + H2D a); upload_s_ tracks the one-expert bus
-            // time used by rebalance()/judge() as the denominator of swap_s_ / upload_s_.
-            upload += 0.5 * std::chrono::duration<double>(clk::now() - u0).count();
-            off = 0;
-            for (size_t k = 0; k < ta.size(); ++k) {
-                table &         A    = tabs_[ta[k]];
-                table &         B    = tabs_[tb[k]];
-                const uint64_t  sb   = A.t->expert_size(a);
-                uint8_t * const ram  = const_cast<uint8_t *>(host_ptr(A, a));
-                uint8_t * const vram = const_cast<uint8_t *>(B.addr[b]);
-                std::memcpy(ram, swap_pin_ + off, (size_t) sb);
-                off += (size_t) rup(sb, 256);
-                A.addr[a] = vram;
-                if (a_unp) {
-                    A.host_addr[a] = nullptr;
-                    B.addr[b]      = nullptr;
-                    B.host_addr[b] = ram;
-                } else {
-                    B.addr[b] = ram;
-                }
-            }
-        } else {
-            batched_pin = false;
+        if (swap_pin_ != nullptr) {
+            stage = swap_pin_;
         }
     }
-    if (!batched_pin) {
+    if (stage == nullptr) {
+        if (swap_tmp_.size() < total_stage) {
+            swap_tmp_.resize(total_stage);
+        }
+        stage = swap_tmp_.data();
+    }
+    const auto     t0  = clk::now();
+    size_t         off = 0;
     for (size_t k = 0; k < ta.size(); ++k) {
         table &         A    = tabs_[ta[k]];
         table &         B    = tabs_[tb[k]];
         const uint64_t  sb   = A.t->expert_size(a);
         uint8_t * const ram  = const_cast<uint8_t *>(host_ptr(A, a));
         uint8_t * const vram = const_cast<uint8_t *>(B.addr[b]);
-        if (plan_.drop_mmap && B.t->is_fitq()) {
-            // drop_mmap evicted clean mmap pages of VRAM experts, so read b directly from VRAM instead of
-            // page-faulting it back from disk through expert_host_src(b).
-            if (swap_tmp_.size() < (size_t) sb) {
-                swap_tmp_.resize((size_t) sb);
-            }
-            const auto u0 = clk::now();
-            ops_.copy(l, swap_tmp_.data(), vram, (size_t) sb);  // D2H b's exact bytes out of VRAM
-            ops_.copy(l, vram, ram, (size_t) sb);               // H2D a's bytes into VRAM
-            ops_.sync(l);
-            upload += std::chrono::duration<double>(clk::now() - u0).count();
-            std::memcpy(ram, swap_tmp_.data(), (size_t) sb);
-        } else {
-            const auto u0 = clk::now();
-            ops_.copy(l, vram, ram, (size_t) sb);  // a's bytes over the bus, from its RAM slot
-            ops_.sync(l);                          // (the slot is rewritten next)
-            upload += std::chrono::duration<double>(clk::now() - u0).count();
-            std::memcpy(ram, B.t->expert_host_src(b), (size_t) sb);  // b's bytes, as the mapped file has them
-        }
+        ops_.copy(l, stage + off, vram, (size_t) sb);  // D2H b's exact bytes out of VRAM
+        ops_.copy(l, vram, ram, (size_t) sb);          // H2D a's bytes from its RAM slot
+        off += (size_t) rup(sb, 256);
+    }
+    ops_.sync(l);
+    // This batched sync moves two experts over the bus (D2H b + H2D a); upload_s_ tracks the one-expert bus time
+    // used by rebalance()/judge() as the denominator of swap_s_ / upload_s_.
+    upload += 0.5 * std::chrono::duration<double>(clk::now() - t0).count();
+    off = 0;
+    for (size_t k = 0; k < ta.size(); ++k) {
+        table &         A    = tabs_[ta[k]];
+        table &         B    = tabs_[tb[k]];
+        const uint64_t  sb   = A.t->expert_size(a);
+        uint8_t * const ram  = const_cast<uint8_t *>(host_ptr(A, a));
+        uint8_t * const vram = const_cast<uint8_t *>(B.addr[b]);
+        std::memcpy(ram, stage + off, (size_t) sb);
+        off += (size_t) rup(sb, 256);
         A.addr[a] = vram;
         if (a_unp) {
             A.host_addr[a] = nullptr;
@@ -1670,7 +1645,6 @@ bool q4_expert_tiers::swap_pair(const q4_launch & l, int ia, uint32_t a, int ib,
         } else {
             B.addr[b] = ram;
         }
-    }
     }
     tier_[xa] = q4w_tier::vram;
     tier_[xb] = q4w_tier::ram;

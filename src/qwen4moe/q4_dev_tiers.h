@@ -177,6 +177,11 @@ std::vector<uint32_t> q4_expert_hot_order(const std::string & path, uint32_t n_p
 void q4_expert_profile_write(const std::string & path, uint32_t n_planned, uint32_t n_expert,
                              const std::vector<uint64_t> & counts, const std::vector<q4_profile_row> & more = {},
                              uint32_t n_layers = 0);
+// The counts a session writes: `prior` (the profile it seeded from) faded in proportion to the picks this session
+// added (`added_picks`; `counts` holds prior/2 + the session's picks), plus those picks. No added picks keeps the
+// prior unchanged; a session adding as much use as the profile holds fades it by half.
+std::vector<uint64_t> q4_expert_profile_merge(const std::vector<uint64_t> & prior, const std::vector<uint64_t> & counts,
+                                              uint64_t added_picks, uint32_t n_planned);
 
 // The RAM and drive tiers of an uploaded plan (one device), and the routing counts.
 class q4_expert_tiers {

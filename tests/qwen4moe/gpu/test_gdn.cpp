@@ -13,6 +13,9 @@
 //   - gdn_wy       the WY form against the scan (the CPU twin, whose bits the device scan has: gdn_bits; on a GPU also
 //                  the device scan itself, B) with realistic decays g ~ U(-5, 0) over 4096 tokens at the real model's
 //                  shape and the tiny ones, in one call and in 8 calls; slowly decaying heads g ~ U(-0.1, 0) too;
+//   - gdn_wy_tc    on a GPU, the tensor-core chunked WY prefill against the CPU scan for both key-head layouts
+//                  (qwen4exp h % Hk; qwen3next h / (Hv / Hk), where paired value heads 2 kh and 2 kh + 1 share a
+//                  key head): o and the state after 256 tokens, bar F(2e-3);
 //   - gdn_a35      the chain at the real model's shape against a double-precision evaluation of the reference's
 //                  formulas (the bars checked at real size, 4.0): attn_output, new_state, final_output N(1e-5);
 //   - gdn_refuse   the launchers' refusals (head size, taps, scratch, grid);
@@ -846,6 +849,57 @@ Q4T_CASE(gdn_wy) {
         wy_case(tl, tg, real, Treal, -0.1f, 0.0f, k_wy_bar_slow, false);
     }
     tl.flush();
+}
+
+// ----------------------------------------------------------------------------------------------------------------
+// gdn_wy_tc: the tensor-core chunked WY prefill against the scan, both key-head layouts
+
+Q4T_CASE(gdn_wy_tc) {
+#if defined(Q4_GPU_EMU) || defined(Q4_GPU_SYCL)
+    q4t::note("  (skipped: the tensor-core WY kernels need a CUDA or HIP device)\n");
+#else
+    tally tl;
+    const int T = 256;
+    struct sh {
+        const char * tag;
+        int          Hk, Hv, S, kh_div;
+    };
+    const sh shapes[] = {
+        { "16/32/128 kh_div=0 (qwen4exp)", 16, 32, 128, 0 },
+        { "16/32/128 kh_div=1 (qwen3next)", 16, 32, 128, 1 },
+        { "4/4/64 kh_div=1 (pair1)", 4, 4, 64, 1 },
+    };
+    for (const sh & s : shapes) {
+        q4c_gdn_dims d{ s.Hk, s.Hv, s.S, 4, 1e-6f };
+        d.kh_div = s.kh_div;
+        q4t::rng r(5221 + (uint64_t) d.S * 13 + (uint64_t) s.kh_div);
+        vecf     x, beta, g;
+        wy_inputs(r, d, T, -5.0f, 0.0f, x, beta, g);
+        const vecf ssm0 = q4t::normal_vec(r, (size_t) d.Hv * d.S * d.S, 0.3f);
+        vecf       ssm_ref = ssm0, o_ref((size_t) T * d.vd());
+        cpu_scan(d, T, x, beta, g, ssm_ref, o_ref);
+
+        gdn_dev dv(d, T, 1, true, true, true);
+        dv.a.kh_div = s.kh_div;
+        if (!q4g_gdn_wy_tc_supported(dv.a, false) && !q4g_gdn_wy_tc_supported(dv.a, true)) {
+            q4t::note("  %s: tensor-core WY not supported on this device, skipped\n", s.tag);
+            continue;
+        }
+        gdn_dev::put(dv.a.x, x);
+        gdn_dev::put(dv.a.beta, beta);
+        gdn_dev::put(dv.a.g, g);
+        gdn_dev::put(dv.ssm(0), ssm0);
+        dv.set_step(T, 0);
+        q4g_gdn_wy_tc((q4g_stream_t) 0, dv.a, dv.a.wy, dv.a.wy_floats, nullptr);
+        dev_sync();
+        const vecf  o  = gdn_dev::get(dv.a.o, o_ref.size());
+        const vecf  st = gdn_dev::get(dv.ssm(0), ssm_ref.size());
+        const std::string k = std::string("gdn_wy_tc ") + s.tag;
+        tl.N(k + ": o", o.data(), o_ref.data(), o.size(), 2e-3);
+        tl.N(k + ": state", st.data(), ssm_ref.data(), st.size(), 2e-3);
+    }
+    tl.flush();
+#endif
 }
 
 // ----------------------------------------------------------------------------------------------------------------
