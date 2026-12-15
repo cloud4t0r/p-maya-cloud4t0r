@@ -157,8 +157,9 @@ every expert fits in VRAM, and the CPU-only path has no VRAM to place them in.
 **What it keeps.** The counts of which experts were picked are the expert profile, one file a quant beside the
 calibration file: `<model folder>/maya-qwen4moe/expert-profile-<quant>.bin` (`expert-profile.bin` for a GGUF of your
 own). It is written while the model runs (after the first stretch of use, then each time the counted steps have
-doubled) and when the engine stops, and read at the next start. Older use fades, so the profile follows what you do now.
-Deleting the file starts it again from nothing (the next start places by position).
+doubled) and when the engine stops, and read at the next start. Older use fades and the stored history is capped, so
+the profile follows what you do now instead of being drowned by a long past (`MAYA_Q4_EXPERT_PROFILE_CAP` changes the
+cap; `0` disables it). Deleting the file starts it again from nothing (the next start places by position).
 
 **What the start line says** (the engine's `maya-qwen4moe: backend ...` line in the log, after the count of routed
 experts in VRAM and in RAM):

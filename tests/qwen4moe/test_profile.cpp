@@ -74,6 +74,18 @@ int main() {
         CHECK(q4_expert_profile_merge(prior, seeded, 17, 2) == seeded);
     }
 
+    // max_prior scales a too-large history down uniformly (order unchanged), and makes new picks count against the
+    // capped mass
+    {
+        const counts_t prior{ 1000, 1000, 1000, 1000 };  // sum 4000
+        counts_t       seeded{ 500, 500, 500, 500 };
+        const counts_t capped{ 500, 500, 500, 500 };
+        CHECK(q4_expert_profile_merge(prior, seeded, 0, 2, 2000) == capped);
+        seeded[2] += 2000;
+        const counts_t want{ 250, 250, 2250, 250 };
+        CHECK(q4_expert_profile_merge(prior, seeded, 2000, 2, 2000) == want);
+    }
+
     if (g_fail == 0) {
         std::puts("test_profile: OK");
     }

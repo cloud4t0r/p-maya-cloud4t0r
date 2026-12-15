@@ -344,7 +344,7 @@ std::vector<int> q4_auto_select_devices(const std::vector<q4_dev_info> & probed,
 }
 
 std::vector<uint64_t> q4_expert_profile_merge(const std::vector<uint64_t> & prior, const std::vector<uint64_t> & counts,
-                                              uint64_t added_picks, uint32_t n_planned) {
+                                              uint64_t added_picks, uint32_t n_planned, uint64_t max_prior) {
     if (prior.size() != counts.size() || prior.empty()) {
         return counts;
     }
@@ -352,15 +352,18 @@ std::vector<uint64_t> q4_expert_profile_merge(const std::vector<uint64_t> & prio
     for (uint64_t v : prior) {
         psum += v;
     }
-    const uint64_t np   = n_planned > 0 ? (uint64_t) n_planned : 1;
-    const double   pav  = (double) psum / (double) np;
-    const double   aav  = (double) added_picks / (double) np;
-    const double   fade = pav > 0.0 ? std::max(0.5, 1.0 - 0.5 * (aav / pav)) : 0.5;
+    const uint64_t mass  = (max_prior > 0 && psum > max_prior) ? max_prior : psum;
+    const double   scale = psum > 0 ? (double) mass / (double) psum : 1.0;
+    const uint64_t np    = n_planned > 0 ? (uint64_t) n_planned : 1;
+    const double   pav   = (double) mass / (double) np;
+    const double   aav   = (double) added_picks / (double) np;
+    const double   fade  = pav > 0.0 ? std::max(0.5, 1.0 - 0.5 * (aav / pav)) : 0.5;
+    const double   keep  = scale * fade;
     std::vector<uint64_t> out(counts.size());
     for (size_t x = 0; x < counts.size(); ++x) {
         const uint64_t half = prior[x] / 2;  // seed_counts' integer halving
         const uint64_t add  = counts[x] >= half ? counts[x] - half : 0;
-        const uint64_t kept = fade >= 1.0 ? prior[x] : (uint64_t) ((long double) prior[x] * (long double) fade);
+        const uint64_t kept = keep >= 1.0 ? prior[x] : (uint64_t) ((long double) prior[x] * (long double) keep);
         out[x] = kept + add;
     }
     return out;
@@ -1110,7 +1113,19 @@ bool q4_expert_tiers::profile_save(std::string * why) const {
         // session actually added use: a probe or a crash must not decay the learned profile.  With new picks, the
         // old profile loses weight in proportion to the new use (a full session fades it by half, a tiny one keeps
         // almost all of it), and the session's picks are added on top.
-        const std::vector<uint64_t> out = q4_expert_profile_merge(prior_counts_, counts_, added_picks_, n_planned_);
+        // A long profile is scaled down uniformly to this many picks before this session's use is merged, so a new
+        // workload can enter the hot set; its order is unchanged and 0 turns the cap off.
+        uint64_t cap = 1000000;
+        if (const char * e = std::getenv("MAYA_Q4_EXPERT_PROFILE_CAP")) {
+            if (*e != 0) {
+                char *                   end = nullptr;
+                const unsigned long long v   = std::strtoull(e, &end, 10);
+                if (e[0] != '-' && end != e && *end == 0) {
+                    cap = (uint64_t) v;
+                }
+            }
+        }
+        const std::vector<uint64_t> out = q4_expert_profile_merge(prior_counts_, counts_, added_picks_, n_planned_, cap);
         q4_expert_profile_write(profile_out, n_planned_, n_expert_, out, carried_, profile_layers);
     } catch (const std::exception & e) {
         if (why != nullptr) {

@@ -21,6 +21,8 @@
 //   MAYA_Q4_GPU_EXPERT_TABLES=1    every routed expert read through its table, even with all of them in VRAM
 //   MAYA_Q4_EXPERT_PROFILE=FILE    the hot order from a profile (see q4_expert_profile_write)
 //   MAYA_Q4_EXPERT_PROFILE_OUT=FILE  the routing counts of the run are written there when the backend closes
+//   MAYA_Q4_EXPERT_PROFILE_CAP=N   cap the stored history to N picks before merging a session's picks (default
+//                                  1000000; 0 disables): the old order is kept, new use can enter the hot set
 #pragma once
 
 #include "q4_dev.h"
@@ -179,9 +181,10 @@ void q4_expert_profile_write(const std::string & path, uint32_t n_planned, uint3
                              uint32_t n_layers = 0);
 // The counts a session writes: `prior` (the profile it seeded from) faded in proportion to the picks this session
 // added (`added_picks`; `counts` holds prior/2 + the session's picks), plus those picks. No added picks keeps the
-// prior unchanged; a session adding as much use as the profile holds fades it by half.
+// prior unchanged; a session adding as much use as the profile holds fades it by half. With max_prior > 0 the prior
+// is first scaled down to that total mass (its order is unchanged), so a long history does not drown new use.
 std::vector<uint64_t> q4_expert_profile_merge(const std::vector<uint64_t> & prior, const std::vector<uint64_t> & counts,
-                                              uint64_t added_picks, uint32_t n_planned);
+                                              uint64_t added_picks, uint32_t n_planned, uint64_t max_prior = 0);
 
 // The RAM and drive tiers of an uploaded plan (one device), and the routing counts.
 class q4_expert_tiers {
