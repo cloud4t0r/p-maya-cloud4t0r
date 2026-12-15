@@ -59,6 +59,13 @@ class HipArchitectureTests(unittest.TestCase):
         self.assertIn("compiler=gfx1031;gfx1200;runtime=gfx1031,gfx1200;wmma=MAYA_HAS_WMMA=1", r.stdout)
         self.assertIn("not validated", r.stderr)
 
+    def test_rx7800xt_community(self):
+        r = self.probe("gfx1101")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("compiler=gfx1101;runtime=gfx1101;wmma=MAYA_HAS_WMMA=1", r.stdout)
+        self.assertIn("community reports", r.stdout)
+        self.assertNotIn("not validated", r.stderr)
+
     def test_rejects_unsupported_and_prefix_matches(self):
         for value in ("gfx12010", "gfx900", "gfx1100;gfx1036"):
             with self.subTest(value=value):

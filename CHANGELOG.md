@@ -22,6 +22,13 @@ only what changed and starts; the model is not downloaded again.
 - Documentation: [docs/QWEN3NEXT.md](docs/QWEN3NEXT.md), corrected key-head mapping in
   [docs/qwen3next/SPEC.md](docs/qwen3next/SPEC.md), and updates to SETUP, MODELS, SETTINGS, README and LICENSES.
 
+### AMD HIP
+- **Experimental Radeon RX 7700 XT / 7800 XT (`gfx1101`) support across all models (not validated yet):** enables GPU
+  detection, setup and HIP builds for RDNA 3 Navi 32 cards (`gfx1101`) across every Maya model and engine (`maya`,
+  `maya-ds4`, `maya-hy4`, `maya-mm3`, `maya-ik2`, `maya-ling`, `maya-qwen4moe`, `maya-vision`), with PCI IDs `1002:747e`
+  (RX 7700 XT / 7800 XT) and `1002:7470` (Radeon PRO W7700). The kernels and HIP build already had `gfx1101`
+  (community-validated upstream); setup now accepts the card instead of refusing it. Not yet validated by Maya's team.
+
 ## v1.2.16 - 2026-12-13
 
 Hotfix for **Qwen4-35B-A3B** (`maya-qwen4moe`) on multi-GPU PCIe setups with ACS/IOMMU enabled (#1712 by @tenkun0317, fixes #1710).

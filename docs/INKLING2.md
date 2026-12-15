@@ -661,8 +661,8 @@ bits; `tests/ik2_rdna_iq_test.cu`, `ik2_rdna_pf_test.cu` and `ik2_rdna_at_test.c
 the scalar expert kernels (`IK2_EXPERT_MMA=1`: the mma layout). Answers repeat on a GPU (every sum in a fixed order) but are not CUDA's bits.
 RDNA 1 / 2 cards (`gfx10`: RX 5000 / 6000, Radeon PRO V620 / W6800; `gfx1031`: RX 6700 XT / 6750 XT, not validated
 yet) have no matrix cores: they run the portable kernels for the prompt attention and the experts (the log's NOTE says
-so); the rest is the same path.  The engine accepts RDNA 3 / 3.5 / 4 too (`gfx11` / `gfx12`; `gfx1200` not validated
-yet), and refuses older AMD GPUs at its start; on an APU (Strix / Gorgon Halo) it counts the RAM the
+so); the rest is the same path.  The engine accepts RDNA 3 / 3.5 / 4 too (`gfx11` / `gfx12`; `gfx1101` / `gfx1200` not
+validated yet), and refuses older AMD GPUs at its start; on an APU (Strix / Gorgon Halo) it counts the RAM the
 system has available, less max(8 GiB, 10%), as the GPU's room, and keeps every expert there. A discrete AMD card from
 12 GB (from 8 GB for Inkling 2 Mini on `gfx1200` / `gfx1031`, not validated yet; fails cleanly if free VRAM cannot hold dense weights, cache and work buffers) takes the offload path below 24 GB as on NVIDIA (a tier in VRAM from the profile, the rest pinned in RAM through
 `hipHostRegister`, the whole cache in VRAM, the prompt's experts on the matrix cores a batch of the staging ring at a

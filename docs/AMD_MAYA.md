@@ -23,7 +23,7 @@ refused by default; `MAYA_HIP_ALLOW_ROCM6=1` lets setup go on with a warning. Th
 
 **Ubuntu's own ROCm packages: the rocWMMA headers.** Ubuntu's `librocwmma-dev` (seen with 7.1.0-0ubuntu1) ships
 `rocwmma.hpp` but not the `internal/` headers it includes, so the HIP build for a card with matrix cores (`gfx1100`,
-`gfx1201`, `gfx1151`) stops at `internal/accessors.hpp`, and no other Ubuntu package has that file. rocWMMA is
+`gfx1101`, `gfx1201`, `gfx1151`) stops at `internal/accessors.hpp`, and no other Ubuntu package has that file. rocWMMA is
 headers only: take the header tree of the same version from AMD's `ROCm/rocWMMA` repository (the tag that matches the
 package, e.g. `rocm-7.1.0`), put it in `~/.local/include/rocwmma`, and run the setup with
 `CPLUS_INCLUDE_PATH=~/.local/include` set (for example `CPLUS_INCLUDE_PATH=$HOME/.local/include ./maya.sh --backend hip
@@ -45,12 +45,14 @@ installer accepts `gfx1100`, `gfx1201` and `gfx1151` and compiles the binary for
 architectures of the chosen cards only (`gfx1100;gfx1201` for that 7900 XT + R9700).
 
 RDNA 1 / 2 (`gfx10`: RX 5000 / 6000; `gfx1030`: RX 6800 / 6800 XT / 6900 XT / 6950 XT,
-Radeon PRO V620 / W6800; `gfx1031`: RX 6700 XT / 6750 XT, 12 GB — not validated yet) and RDNA 4 (`gfx1200`: RX 9060
-XT, 8 or 16 GB — not validated yet) are accepted too, as experimental: `gfx1030` has been run on a Radeon PRO V620 with
-ROCm 7; `gfx1031` and `gfx1200` have been compile-checked on ROCm 7.14 but not run on real hardware by Maya's team yet
-— please report how they go in an issue. RDNA 1 / 2 cards have no matrix cores (WMMA), so every engine takes its
-portable non-WMMA kernels there (prompt attention on the F32 kernel), and a build for RDNA 2 cards alone needs no
-rocWMMA headers. RDNA 4 (`gfx1200`) uses the same RDNA 4 matrix-core kernels and ROCm/HIP driver stack as `gfx1201`.
+Radeon PRO V620 / W6800; `gfx1031`: RX 6700 XT / 6750 XT, 12 GB — not validated yet), RDNA 3 (`gfx1101`: RX 7700 XT /
+7800 XT, Radeon PRO W7700, 16 GB — community-validated in upstream Strata, not validated by Maya's team yet) and RDNA 4
+(`gfx1200`: RX 9060 XT, 8 or 16 GB — not validated yet) are accepted too, as experimental: `gfx1030` has been run on a
+Radeon PRO V620 with ROCm 7; `gfx1031` and `gfx1200` have been compile-checked on ROCm 7.14 but not run on real hardware
+by Maya's team yet — please report how they go in an issue. RDNA 1 / 2 cards have no matrix cores (WMMA), so every engine
+takes its portable non-WMMA kernels there (prompt attention on the F32 kernel), and a build for RDNA 2 cards alone needs
+no rocWMMA headers. RDNA 3 (`gfx1101`) uses the same matrix-core kernels and ROCm/HIP driver stack as `gfx1100`; RDNA 4
+(`gfx1200`) uses the same RDNA 4 matrix-core kernels and ROCm/HIP driver stack as `gfx1201`.
 The ROCm installation needs its library kernels (hipBLAS / Tensile) for the card's architecture: on Windows, setup
 installs AMD's ROCm 7.14.1 `rocm-sdk-device-gfx1031` or `rocm-sdk-device-gfx1200` wheel automatically; on Linux, stock
 `repo.radeon.com` ROCm ships `gfx1200` natively while `gfx1031` needs either AMD's ROCm 7.14.1 multi-arch
@@ -261,12 +263,12 @@ an RX 9070 (gfx1201), about 64 tok/s with the RDNA 4 card first against 44 with 
 cache, 8 tokens), but two AMD cards are not validated yet. Maya's team runs it on a Radeon 8065S (Gorgon Halo, Ubuntu,
 ROCm 7.1): text, thinking, tool calls and pictures, the same greedy answers over starts; Radeon RX 5000 / 6000 / 7000 /
 9000 and RX 9060 XT cards build the same engine - RDNA 1 / 2 (gfx10) takes the portable kernels, no matrix cores;
-`gfx1031` / `gfx1200` have not been run here yet. Older AMD GPUs (the GCN cards) and AMD under Windows are refused by
+`gfx1031` / `gfx1101` / `gfx1200` have not been run here yet. Older AMD GPUs (the GCN cards) and AMD under Windows are refused by
 the setup in one line. docs/INKLING2.md has the engine's AMD paths.
 
 ### Ling-3.2-air
 
-`./maya.sh --setup --backend hip --model ling-3.2-air-maya-s` (Linux). Its engine (`maya-ling`) runs on RDNA 2 (`gfx1030` / `gfx1031`, not validated yet), RDNA 3 / 3.5 or RDNA 4 (`gfx1200` not validated yet, `gfx1201`)
+`./maya.sh --setup --backend hip --model ling-3.2-air-maya-s` (Linux). Its engine (`maya-ling`) runs on RDNA 2 (`gfx1030` / `gfx1031`, not validated yet), RDNA 3 / 3.5 (`gfx1101` not validated yet) or RDNA 4 (`gfx1200` not validated yet, `gfx1201`)
 GPUs of 8 GB or more, one or several - the experts the card does not hold are computed from RAM, as on
 NVIDIA - or a Strix Halo / Gorgon Halo, whose memory is the RAM (the setup counts what the system leaves, less max(8 GB,
 10%), and the engine keeps that much free beside its expert pool). Several cards (`--gpus 0,1,2`) split the layers
