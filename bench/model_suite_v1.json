@@ -123,6 +123,20 @@
       "check": {"type": "number", "value": 3}
     },
     {
+      "id": "code_c_01",
+      "category": "code",
+      "prompt": "What is the exact output printed by this C program? Answer with only the output on one line.\n\n#include <stdio.h>\n\nint main(void) {\n    int a[] = {1, 2, 3, 4};\n    int *p = a + 1;\n    printf(\"%d %d\\n\", p[1], *(p - 1));\n    return 0;\n}",
+      "max_tokens": 16,
+      "check": {"type": "exact", "values": ["3 1"]}
+    },
+    {
+      "id": "code_c_02",
+      "category": "code",
+      "prompt": "What is the exact output printed by this C program? Answer with only the output on one line.\n\n#include <stdio.h>\n\nstruct Pair {\n    int x;\n    int y;\n};\n\nint main(void) {\n    struct Pair p = {2, 5};\n    struct Pair *q = &p;\n    q->x += q->y;\n    printf(\"%d\\n\", p.x);\n    return 0;\n}",
+      "max_tokens": 16,
+      "check": {"type": "number", "value": 7}
+    },
+    {
       "id": "instr_01",
       "category": "instruction",
       "prompt": "Reply with exactly five words, no punctuation, on any topic.",

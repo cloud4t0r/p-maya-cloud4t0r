@@ -26,6 +26,19 @@ class SuiteTests(unittest.TestCase):
         ids = {t["id"] for t in s["tasks"]}
         self.assertTrue({"tools_01", "tools_02", "agent_01", "safety_01", "vision_01"} <= ids)
 
+    def test_c_code_tasks(self):
+        s = MB.load_suite(MB.DEFAULT_SUITE)
+        by_id = {t["id"]: t for t in s["tasks"]}
+        c1, c2 = by_id["code_c_01"], by_id["code_c_02"]
+        self.assertEqual(c1["category"], "code")
+        self.assertIn("#include <stdio.h>", c1["prompt"])
+        self.assertIn("int *p = a + 1;", c1["prompt"])
+        self.assertTrue(MB.check_answer(c1["check"], "3 1"))
+        self.assertFalse(MB.check_answer(c1["check"], "2 3"))
+        self.assertIn("struct Pair *q = &p;", c2["prompt"])
+        self.assertTrue(MB.check_answer(c2["check"], "7"))
+        self.assertFalse(MB.check_answer(c2["check"], "2"))
+
     def test_digest_is_stable_and_content_sensitive(self):
         s = MB.load_suite(MB.DEFAULT_SUITE)
         self.assertEqual(MB.suite_digest(s), MB.suite_digest(json.loads(json.dumps(s))))
