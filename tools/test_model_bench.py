@@ -246,7 +246,7 @@ class StreamTests(unittest.TestCase):
         lines = [
             b'data: {"choices":[{"delta":{"role":"assistant"}}]}\n',
             b'data: {"choices":[{"delta":{"content":"Hello"}}]}\n',
-            b'data: {"choices":[{"delta":{"content":" world"}}]}\n',
+            b'data: {"choices":[{"delta":{"content":" world"},"finish_reason":"length"}]}\n',
             b'data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2}}\n',
             b'data: [DONE]\n',
         ]
@@ -263,6 +263,8 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(r["content"], "Hello world")
         self.assertEqual(r["prompt_tokens"], 5)
         self.assertEqual(r["output_tokens"], 2)
+        self.assertEqual(r["finish_reason"], "length")
+        self.assertTrue(r["truncated"])
         self.assertIsNotNone(r["t_first"])
         self.assertGreaterEqual(r["elapsed"], r["t_first"])
 
@@ -384,10 +386,20 @@ class DatasetWiringTests(unittest.TestCase):
             self.assertIsNone(rec["intel"])
 
 
+class DefaultsTests(unittest.TestCase):
+    def test_default_dataset_max_tokens(self):
+        a = MB.build_parser().parse_args(["run"])
+        self.assertEqual(a.mmlu_max_tokens, 2048)
+        self.assertEqual(a.gsm8k_max_tokens, 8192)
+        self.assertEqual(a.mmlu_retry_max_tokens, 4096)
+        self.assertEqual(a.gsm8k_retry_max_tokens, 16384)
+
+
 class DatasetTests(unittest.TestCase):
     def args(self, d, **kw):
-        base = dict(data_dir=str(d), dataset_limit=0, mmlu_shots=0, gsm8k_shots=0, mmlu_max_tokens=8,
-                    gsm8k_max_tokens=64, timeout=5.0, quiet=True, progress=None)
+        base = dict(data_dir=str(d), dataset_limit=0, mmlu_shots=0, gsm8k_shots=0, mmlu_max_tokens=2048,
+                    gsm8k_max_tokens=8192, mmlu_retry_max_tokens=4096, gsm8k_retry_max_tokens=16384,
+                    timeout=5.0, quiet=True, progress=None)
         base.update(kw)
         return SimpleNamespace(**base)
 
@@ -406,6 +418,10 @@ class DatasetTests(unittest.TestCase):
         self.assertEqual(MB.extract_mmlu_letter("B"), "B")
         self.assertEqual(MB.extract_mmlu_letter("The answer is (c)."), "C")
         self.assertEqual(MB.extract_mmlu_letter("Answer: D"), "D")
+        self.assertEqual(MB.extract_mmlu_letter("A) all cats are animals"), "A")
+        self.assertEqual(MB.extract_mmlu_letter(
+            "First, let me compute p = (1,2,5,4)(2,3).\nThe order of S_5 is 120.\n\nC"), "C")
+        self.assertEqual(MB.extract_mmlu_letter("Some reasoning about A and B.\nSo the answer is C."), "C")
         self.assertIsNone(MB.extract_mmlu_letter("I do not know"))
 
     def test_gsm8k_prompt_and_grading(self):
@@ -470,6 +486,70 @@ class DatasetTests(unittest.TestCase):
             with patch.object(MB, "stream_chat", side_effect=fake):
                 MB.run_mmlu(a1, "http://x", None, "m", "mach", "lab", prog2)
             self.assertIn("Answer: D", calls[0])
+
+    def test_truncated_answer_is_retried_once_with_larger_budget(self):
+        with tempfile.TemporaryDirectory() as d:
+            dd = Path(d) / "data"
+            dd.mkdir()
+            (dd / "mmlu_test.jsonl").write_text(json.dumps({
+                "question": "Q?", "subject": "math", "choices": ["1", "2", "3", "4"], "answer": 2}))
+            seen = []
+
+            def fake(base, body, timeout, key):
+                seen.append(body["max_tokens"])
+                if len(seen) == 1:
+                    return {"content": "Let me think about this...", "finish_reason": "length", "truncated": True,
+                            "reasoning": "", "elapsed": 0.1, "tool_calls": []}
+                return {"content": "C", "finish_reason": "stop", "truncated": False,
+                        "reasoning": "", "elapsed": 0.1, "tool_calls": []}
+
+            a = self.args(dd, mmlu_max_tokens=64, mmlu_retry_max_tokens=1024)
+            prog = Path(d) / "p.jsonl"
+            with patch.object(MB, "stream_chat", side_effect=fake):
+                s = MB.run_mmlu(a, "http://x", None, "m", "mach", "lab", prog)
+            self.assertEqual(seen, [64, 1024])
+            self.assertEqual((s["truncated"], s["correct"], s["index"]), (0, 1, 100.0))
+            rec = MB._read_jsonl(prog)[0]
+            self.assertEqual((rec["attempts"], rec["max_tokens_used"], rec["truncated"]), (2, 1024, False))
+
+    def test_truncated_answers_are_flagged_and_retried_on_resume(self):
+        with tempfile.TemporaryDirectory() as d:
+            dd = Path(d) / "data"
+            dd.mkdir()
+            rows = [{"question": "Q1?", "subject": "math", "choices": ["1", "2", "3", "4"], "answer": 0},
+                    {"question": "Q2?", "subject": "math", "choices": ["1", "2", "3", "4"], "answer": 1}]
+            (dd / "mmlu_test.jsonl").write_text("\n".join(json.dumps(r) for r in rows))
+            prog = Path(d) / "p.jsonl"
+            calls = []
+
+            def fake(base, body, timeout, key):
+                text = body["messages"][0]["content"]
+                calls.append(text)
+                if "Q1?" in text:
+                    return {"content": "The answer is", "finish_reason": "length", "truncated": True,
+                            "reasoning": "", "elapsed": 0.1, "tool_calls": []}
+                return {"content": "B", "finish_reason": "stop", "truncated": False,
+                        "reasoning": "", "elapsed": 0.1, "tool_calls": []}
+
+            a = self.args(dd)
+            with patch.object(MB, "stream_chat", side_effect=fake):
+                s = MB.run_mmlu(a, "http://x", None, "m", "mach", "lab", prog)
+            self.assertEqual(s["truncated"], 1)
+            self.assertEqual(s["correct"], 1)
+            # second run: Q2 is reused, only the truncated Q1 is called again (now complete)
+            calls.clear()
+
+            def fake2(base, body, timeout, key):
+                text = body["messages"][0]["content"]
+                calls.append(text)
+                return {"content": "A", "finish_reason": "stop", "truncated": False,
+                        "reasoning": "", "elapsed": 0.1, "tool_calls": []}
+
+            with patch.object(MB, "stream_chat", side_effect=fake2):
+                s2 = MB.run_mmlu(a, "http://x", None, "m", "mach", "lab", prog)
+            self.assertEqual(len(calls), 1)
+            self.assertIn("Q1?", calls[0])
+            self.assertEqual((s2["truncated"], s2["correct"], s2["total"]), (0, 2, 2))
 
     def test_gsm8k_run_resume(self):
         with tempfile.TemporaryDirectory() as d:

@@ -31,6 +31,10 @@ Full public datasets with --datasets mmlu,gsm8k:
   - Both runs resume from a JSONL progress file (--progress; by default under --data-dir/progress/ keyed by machine,
     model, label and dataset settings) and print progress; --dataset-limit N runs only the first N rows (a smoke
     test). Use --skip-intel --skip-speed --datasets mmlu,gsm8k to run only the full datasets.
+  - Answers that hit max_tokens (finish_reason "length") are retried once with a larger budget (--mmlu-retry-max-tokens
+    4096, --gsm8k-retry-max-tokens 16384); one still cut is recorded as truncated and counted in the summary and report,
+    and on a rerun (same progress file) truncated rows are run again instead of reused. The default first-pass caps
+    are 2048 tokens for MMLU (--mmlu-max-tokens) and 8192 for GSM8K (--gsm8k-max-tokens).
 
     python tools/model_bench.py run --label qwen4 --skip-intel --skip-speed --datasets mmlu,gsm8k --mmlu-shots 5 --gsm8k-shots 8
 
@@ -461,6 +465,13 @@ def format_report(records: list[dict], baseline_label: str | None = None, verbos
     lines.append("")
     lines.append(f"baseline: {baseline.get('label', '?')} ({str(baseline.get('time', ''))[:16].replace('T', ' ')})"
                  " - perf = 100 at the baseline (geometric mean of decode and prefill ratios)")
+    trunc = []
+    for r in records:
+        n = sum(int((r.get(k) or {}).get("truncated") or 0) for k in ("mmlu", "gsm8k"))
+        if n:
+            trunc.append(f"{r.get('label', '?')}: {n}")
+    if trunc:
+        lines.append("truncated answers (hit max_tokens; rerun resumes them): " + ", ".join(trunc))
     if verbose:
         for r in records:
             cats = (r.get("intel") or {}).get("categories") or {}
@@ -520,6 +531,7 @@ def stream_chat(base: str, body: dict, timeout: float, key: str | None) -> dict:
     content, reasoning = [], []
     tool_calls: dict[int, dict] = {}
     usage, timings = {}, None
+    finish_reason = None
     raw_plain = []
 
     def add_tool_call(tc: dict):
@@ -566,19 +578,23 @@ def stream_chat(base: str, body: dict, timeout: float, key: str | None) -> dict:
                     if t_first is None:
                         t_first = time.perf_counter() - t0
                     add_tool_call(tc)
+                if ch.get("finish_reason"):
+                    finish_reason = ch["finish_reason"]
             usage = c.get("usage") or usage
             timings = c.get("timings") or timings
     t_done = time.perf_counter() - t0
     if not content and not reasoning and not tool_calls and raw_plain:
         try:
             obj = json.loads("\n".join(raw_plain))
-            msg = ((obj.get("choices") or [{}])[0].get("message") or {})
+            choice = (obj.get("choices") or [{}])[0]
+            msg = choice.get("message") or {}
             content = [msg.get("content") or ""]
             reasoning = [msg.get("reasoning_content") or ""]
             for i, tc in enumerate(msg.get("tool_calls") or []):
                 add_tool_call({**tc, "index": i})
             usage = obj.get("usage") or {}
             timings = obj.get("timings") or timings
+            finish_reason = choice.get("finish_reason") or finish_reason
             if t_first is None:
                 t_first = t_done
         except (ValueError, TypeError, IndexError):
@@ -590,6 +606,7 @@ def stream_chat(base: str, body: dict, timeout: float, key: str | None) -> dict:
     return {
         "content": "".join(content), "reasoning": "".join(reasoning),
         "tool_calls": calls,
+        "finish_reason": finish_reason, "truncated": finish_reason == "length",
         "t_first": t_first, "elapsed": t_done,
         "prompt_tokens": usage.get("prompt_tokens"),
         "output_tokens": usage.get("completion_tokens"),
@@ -801,9 +818,25 @@ def mmlu_prompt(row: dict, shots: list[dict] | None = None) -> str:
 
 
 def extract_mmlu_letter(answer: str) -> str | None:
-    """The first standalone A-D letter in an answer (None if none)."""
-    m = re.search(r"(?<![A-Za-z])([A-Da-d])(?![A-Za-z])", answer or "")
-    return m.group(1).upper() if m else None
+    """The answer letter A-D from a response: a final line holding just the letter, else the last explicit
+    'answer is X' / 'option X' phrase, else the last standalone letter (or the first for a short direct answer)."""
+    text = _strip_wrapping(answer or "").strip()
+    if not text:
+        return None
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if lines:
+        m = re.fullmatch(r"[*_`\"'()\[\]\s]*([A-Da-d])[*_`\"'()\[\].:;\s]*", lines[-1])
+        if m:
+            return m.group(1).upper()
+    explicit = re.findall(
+        r"(?i)\b(?:answer|choice|option|correct(?:\s+answer)?)\b(?:\s+(?:is|the))?\s*[:\-]?\s*\(?([A-D])\)?"
+        r"(?![A-Za-z])", text)
+    if explicit:
+        return explicit[-1].upper()
+    found = re.findall(r"(?<![A-Za-z])([A-Da-d])(?![A-Za-z])", text)
+    if not found:
+        return None
+    return (found[0] if len(text) <= 80 else found[-1]).upper()
 
 
 def _last_number(s: str) -> str | None:
@@ -870,12 +903,29 @@ def _dataset_summary(rows_total: int, results: dict[int, dict], extra: dict | No
     correct = sum(1 for r in results.values() if r.get("correct"))
     total = len(results) or rows_total
     avail = rows_total if available is None else available
+    truncated = sum(1 for r in results.values() if r.get("truncated"))
     out = {"index": round(100.0 * correct / total, 1) if total else None,
            "correct": correct, "total": total, "available": avail,
-           "limited": total < avail}
+           "limited": total < avail, "truncated": truncated}
     if extra:
         out.update(extra)
     return out
+
+
+def _ask_with_retry(base: str, key: str | None, model: str, prompt: str, max_tokens: int,
+                    retry_max_tokens: int, timeout: float) -> dict:
+    """One chat call; when it ends on max_tokens and a larger retry budget is allowed, ask once more with it."""
+    tokens = int(max_tokens)
+    res = stream_chat(base, chat_body(model, prompt, tokens), timeout, key)
+    attempts = 1
+    if (res.get("finish_reason") == "length" or res.get("truncated")) and int(retry_max_tokens) > tokens:
+        tokens = int(retry_max_tokens)
+        res = stream_chat(base, chat_body(model, prompt, tokens), timeout, key)
+        attempts = 2
+    res = dict(res)
+    res["attempts"] = attempts
+    res["max_tokens_used"] = tokens
+    return res
 
 
 def run_mmlu(a, base: str, key: str | None, model: str, machine: str, label: str, progress: Path) -> dict:
@@ -887,24 +937,33 @@ def run_mmlu(a, base: str, key: str | None, model: str, machine: str, label: str
     if a.mmlu_shots > 0:
         for ex in fetch_mmlu_split("dev", data_dir):
             dev_by_subject.setdefault(ex.get("subject", ""), []).append(ex)
-    results = {i: r for i, r in _load_progress(progress, "mmlu").items() if i < len(rows)}
+    loaded = _load_progress(progress, "mmlu")
+    # (an answer cut by max_tokens is not final: rerun it on resume even if its line is in the progress file)
+    results = {i: r for i, r in loaded.items() if i < len(rows) and not r.get("truncated")}
     todo = [i for i in range(len(rows)) if i not in results]
-    print(f"[mmlu] {len(rows)} questions ({a.mmlu_shots}-shot), {len(results)} already done, {len(todo)} to run",
-          flush=True)
+    print(f"[mmlu] {len(rows)} questions ({a.mmlu_shots}-shot, max_tokens={a.mmlu_max_tokens}), "
+          f"{len(results)} already done, {len(todo)} to run", flush=True)
     for k, i in enumerate(todo, 1):
         row = rows[i]
         shots = dev_by_subject.get(row.get("subject", ""), [])[:a.mmlu_shots] if a.mmlu_shots > 0 else []
-        res = stream_chat(base, chat_body(model, mmlu_prompt(row, shots), a.mmlu_max_tokens), a.timeout, key)
+        res = _ask_with_retry(base, key, model, mmlu_prompt(row, shots), a.mmlu_max_tokens,
+                              getattr(a, "mmlu_retry_max_tokens", 4096), a.timeout)
         ans = res["content"]
         got = extract_mmlu_letter(ans)
         want = "ABCD"[int(row["answer"])] if 0 <= int(row["answer"]) < 4 else "?"
+        fr = res.get("finish_reason")
         rec = {"dataset": "mmlu", "idx": i, "subject": row.get("subject", ""), "correct": got == want,
-               "pred": got, "ref": want, "answer": ans[:200]}
+               "pred": got, "ref": want, "finish_reason": fr, "truncated": fr == "length" or bool(res.get("truncated")),
+               "attempts": res.get("attempts", 1), "max_tokens_used": res.get("max_tokens_used", a.mmlu_max_tokens),
+               "answer": ans[:200]}
         results[i] = rec
         _append_progress(progress, rec)
         if not a.quiet and (k % 100 == 0 or k == len(todo)):
             c = sum(1 for r in results.values() if r["correct"])
-            print(f"[mmlu] {len(results)}/{len(rows)} ({100.0 * c / max(1, len(results)):.1f}%)", flush=True)
+            t = sum(1 for r in results.values() if r.get("truncated"))
+            print(f"[mmlu] {len(results)}/{len(rows)} done ({100.0 * len(results) / max(1, len(rows)):.1f}%) - "
+                  f"accuracy {100.0 * c / max(1, len(results)):.1f}%"
+                  + (f", {t} truncated" if t else ""), flush=True)
     subjects: dict[str, dict] = {}
     for i, r in results.items():
         if i >= len(rows):
@@ -926,23 +985,32 @@ def run_gsm8k(a, base: str, key: str | None, model: str, machine: str, label: st
     available = len(all_rows)
     rows = all_rows[:a.dataset_limit] if a.dataset_limit and a.dataset_limit > 0 else all_rows
     shots_rows = fetch_gsm8k_split("train", data_dir)[:a.gsm8k_shots] if a.gsm8k_shots > 0 else []
-    results = {i: r for i, r in _load_progress(progress, "gsm8k").items() if i < len(rows)}
+    loaded = _load_progress(progress, "gsm8k")
+    results = {i: r for i, r in loaded.items() if i < len(rows) and not r.get("truncated")}
     todo = [i for i in range(len(rows)) if i not in results]
     print(f"[gsm8k] {len(rows)} questions ({a.gsm8k_shots}-shot, max_tokens={a.gsm8k_max_tokens}), "
           f"{len(results)} already done, {len(todo)} to run", flush=True)
     for k, i in enumerate(todo, 1):
         row = rows[i]
         ref = extract_gsm8k_answer(row.get("answer", ""))
-        res = stream_chat(base, chat_body(model, gsm8k_prompt(row, shots_rows), a.gsm8k_max_tokens), a.timeout, key)
+        res = _ask_with_retry(base, key, model, gsm8k_prompt(row, shots_rows), a.gsm8k_max_tokens,
+                              getattr(a, "gsm8k_retry_max_tokens", 16384), a.timeout)
         ans = res["content"]
         pred = extract_gsm8k_answer(ans)
+        fr = res.get("finish_reason")
         rec = {"dataset": "gsm8k", "idx": i, "correct": gsm8k_correct(pred, ref),
-               "pred": pred, "ref": ref, "answer": ans[:300]}
+               "pred": pred, "ref": ref, "finish_reason": fr,
+               "truncated": fr == "length" or bool(res.get("truncated")),
+               "attempts": res.get("attempts", 1), "max_tokens_used": res.get("max_tokens_used", a.gsm8k_max_tokens),
+               "answer": ans[:300]}
         results[i] = rec
         _append_progress(progress, rec)
         if not a.quiet and (k % 100 == 0 or k == len(todo)):
             c = sum(1 for r in results.values() if r["correct"])
-            print(f"[gsm8k] {len(results)}/{len(rows)} ({100.0 * c / max(1, len(results)):.1f}%)", flush=True)
+            t = sum(1 for r in results.values() if r.get("truncated"))
+            print(f"[gsm8k] {len(results)}/{len(rows)} done ({100.0 * len(results) / max(1, len(rows)):.1f}%) - "
+                  f"accuracy {100.0 * c / max(1, len(results)):.1f}%"
+                  + (f", {t} truncated" if t else ""), flush=True)
     summ = _dataset_summary(len(rows), results, {"shots": a.gsm8k_shots,
                                                  "max_tokens": a.gsm8k_max_tokens,
                                                  "progress": str(progress)}, available=available)
@@ -1013,10 +1081,12 @@ def run_task(base: str, key: str | None, model: str, task: dict, timeout: float,
     ok = bool(check_answer(task["check"], answer))
     if "tools" in task and task.get("require_tool"):
         ok = ok and task["require_tool"] in [c.get("name") for c in raw_calls]
+    fr = final_res.get("finish_reason")
     rec = {
         "id": tid, "category": cat, "ok": ok,
         "expected": task["check"].get("value", task["check"].get("values", task["check"].get("fields"))),
         "answer": answer[:400], "reasoning": (final_res.get("reasoning") or "")[:200],
+        "finish_reason": fr, "truncated": fr == "length" or bool(final_res.get("truncated")),
         "elapsed_s": round(float(final_res.get("elapsed") or 0.0), 3),
         "prompt_tokens": final_res.get("prompt_tokens"), "output_tokens": final_res.get("output_tokens"),
     }
@@ -1131,7 +1201,8 @@ def run_bench(a) -> int:
     for name, res in (("mmlu", mmlu_res), ("gsm8k", gsm8k_res)):
         if res:
             lim = f" limited to {res['total']}/{res['available']}" if res.get("limited") else ""
-            print(f"{name}: {res['index']}% ({res['correct']}/{res['total']}, {res.get('shots', 0)}-shot{lim})")
+            tr = f", {res['truncated']} truncated (rerun resumes them)" if res.get("truncated") else ""
+            print(f"{name}: {res['index']}% ({res['correct']}/{res['total']}, {res.get('shots', 0)}-shot{lim}{tr})")
     if speed:
         print(f"decode_tok_s: {speed['decode_tok_s']}  prefill_tok_s: {speed['prefill_tok_s']}")
     if pi is not None:
@@ -1192,9 +1263,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="dataset cache and default progress folder")
     r.add_argument("--mmlu-shots", type=int, default=0, help="MMLU few-shot examples from the dev split (0-5; default 0)")
     r.add_argument("--gsm8k-shots", type=int, default=0, help="GSM8K few-shot examples from the train split (default 0)")
-    r.add_argument("--mmlu-max-tokens", type=int, default=8, help="max_tokens for each MMLU answer (default 8)")
-    r.add_argument("--gsm8k-max-tokens", type=int, default=512,
-                   help="max_tokens for each GSM8K chain of thought (default 512)")
+    r.add_argument("--mmlu-max-tokens", type=int, default=2048, help="max_tokens for each MMLU answer (default 2048)")
+    r.add_argument("--gsm8k-max-tokens", type=int, default=8192,
+                   help="max_tokens for each GSM8K chain of thought (default 8192)")
+    r.add_argument("--mmlu-retry-max-tokens", type=int, default=4096,
+                   help="when an MMLU answer hits max_tokens, retry once with this budget (default 4096)")
+    r.add_argument("--gsm8k-retry-max-tokens", type=int, default=16384,
+                   help="when a GSM8K answer hits max_tokens, retry once with this budget (default 16384)")
     r.add_argument("--dataset-limit", type=int, default=0,
                    help="run only the first N rows of each dataset (0: the full test split)")
     r.add_argument("--progress", default=None,
