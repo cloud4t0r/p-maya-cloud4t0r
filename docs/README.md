@@ -16,6 +16,7 @@ Every page in this folder, by what you want to do. Back to the [README](../READM
 - [RESPONSES.md](RESPONSES.md): the `/v1/responses` API, its options and limits.
 - [DOCKER.md](DOCKER.md): a recipe to build a Docker image of Maya (there is no official image).
 - [AGENT_BENCH.md](AGENT_BENCH.md): `tools/agent_bench.py`, a benchmark that loads a running server like coding agents do.
+- [cloud4t0r_bench.md](cloud4t0r_bench.md): `tools/model_bench.py`, the cloud4t0r local-model benchmark (fixed suite, MMLU/GSM8K samples, indices, history and reports); French version: [cloud4t0r_bench_FR.md](cloud4t0r_bench_FR.md).
 - [EXL3-HELPER.md](EXL3-HELPER.md): the experimental helper GPU that runs EXL3 experts the main GPUs miss.
 
 ## Platforms and hardware
