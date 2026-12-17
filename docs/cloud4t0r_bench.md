@@ -15,7 +15,17 @@ in `bench/model_suite_v1.json`, and the unit tests in `tools/test_model_bench.py
 
 ## 1. Quick start
 
-Start your server the way you normally do (for example `./maya.sh` with your config), then run from the repository:
+> **Prerequisite — start the model first.** `tools/model_bench.py` is only a client: it does **not** start, stop,
+> load or configure the model. The model server must already be running and ready **on the local machine** (or on a
+> reachable machine if you pass its URL with `--url`) before any `run` command. By default it talks to
+> `http://127.0.0.1:8080`, so the model must be started locally on port 8080 (for example with `./maya.sh` and your
+> config). Wait for the server's `ready:` line (the first start of a model can take a while, especially with
+> first-run calibration) or check `curl -s http://127.0.0.1:8080/v1/models`; if nothing listens there, the bench
+> fails with a connection error. When switching model or settings, stop the old server and start the new one before
+> running the bench with a new `--label`.
+
+Start your server the way you normally do (for example `./maya.sh` with your config), wait until it is ready, then
+run from the repository:
 
 ```bash
 cd /mnt/gygabyte/llm_models/maya/p-maya-cloud4t0r

@@ -19,7 +19,17 @@ Tout est en Python standard (aucune dépendance externe). L'outil est dans `tool
 
 ## 1. Démarrage rapide
 
-Lance ton serveur comme d'habitude (par exemple `./maya.sh` avec ta config), puis depuis le dépôt :
+> **Prérequis — démarrer le modèle d'abord.** `tools/model_bench.py` n'est qu'un client : il ne démarre pas, n'arrête
+> pas, ne charge pas et ne configure pas le modèle. Le serveur du modèle doit **déjà être lancé et prêt sur la machine
+> locale** (ou sur une machine joignable si tu passes son URL avec `--url`) avant toute commande `run`. Par défaut il
+> interroge `http://127.0.0.1:8080`, donc le modèle doit être démarré localement sur le port 8080 (par exemple avec
+> `./maya.sh` et ta config). Attends la ligne `ready:` du serveur (le premier démarrage d'un modèle peut être long,
+> surtout avec la calibration initiale) ou vérifie avec `curl -s http://127.0.0.1:8080/v1/models` ; si rien n'écoute,
+> le bench échoue sur une erreur de connexion. Quand tu changes de modèle ou de réglages, arrête l'ancien serveur et
+> démarre le nouveau avant de lancer le bench avec un nouveau `--label`.
+
+Lance ton serveur comme d'habitude (par exemple `./maya.sh` avec ta config), attends qu'il soit prêt, puis depuis le
+dépôt :
 
 ```bash
 cd /mnt/gygabyte/llm_models/maya/p-maya-cloud4t0r
