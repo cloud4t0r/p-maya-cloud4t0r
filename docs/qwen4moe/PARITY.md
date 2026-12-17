@@ -21,7 +21,7 @@ Statuses: `done` (maya-qwen4moe has it: its flag, key or setting is in `src/qwen
 - hy4: 50 flags here, 48 in the plan.
 - distinct flags: 267 here, 264 in the plan.
 - docs/SETTINGS.md: 787 rows of its setting tables name a setting (ds4 246, hy4 125, ik2 80, ling 1, maya 238, mm3 45, shared 52); 1 more names none and is not an item (`Models page: Refusal ablation`). 680 of the rows name an environment variable, 94 a flag (both: 3), 16 only a config, request or GEN key. The plan says about 600 engine-setting rows: that is the rows naming a variable (680).
-- Branches on a family, an engine_kind or an engine's program name: maya.py 171, serve/server.py 22, serve/models.py 60.
+- Branches on a family, an engine_kind or an engine's program name: maya.py 178, serve/server.py 22, serve/models.py 60.
 
 Rows: 115 (done 32, partial 23, planned 35, open 2, n/a 23).
 
@@ -264,7 +264,7 @@ Drafting chosen at the start: --drafting auto\|on\|off (measured on the model's 
 
 - Flags: `--drafting` (hy4, ik2, ling)
 - INFO / STAT keys: `draft` (hy4), `drafting` (ik2), `spec` (maya, ling)
-- Branches: 5 in `maya.py:hy4_both_drafters`, `maya.py:hy4_engine_drafting`, `maya.py:keep_drafting`, `serve/server.py:speculation_modes`
+- Branches: 12 in `maya.py:hy4_both_drafters`, `maya.py:hy4_engine_drafting`, `maya.py:keep_drafting`, `maya.py:set_drafting`, `serve/server.py:speculation_modes`
 
 ### ds4-internals
 
@@ -2549,6 +2549,13 @@ Each test in `maya.py`, `serve/server.py`, `serve/models.py`, in the order of th
 | `maya.py` | `choose_model` | `getattr(a, "model_dir", None) and exl3_folder_family(a.model_dir) == "glm" [family]` | maya | launcher-setup |
 | `maya.py` | `refresh_mixed_builds` | `WIN or cfg.get("backend") != "hip" or cfg.get("mixed_gpus") is False or mixed_family(cfg) is None or \ not (ROOT / "build-cuda" / "MAYA-BUILD.json").exists() or cfg.get("mixed_exe") [family]` | - | mixed-vendors |
 | `maya.py` | `refresh_mixed_builds` | `{"deepseek": "maya-ds4", "qwen4moe": "maya-qwen4moe"}.get(mixed_family(cfg), "maya") [lookup]` | ds4, maya, qwen4moe | mixed-vendors |
+| `maya.py` | `set_drafting` | `fam == "qwen4moe" [family]` | qwen4moe | drafting-mode |
+| `maya.py` | `set_drafting` | `fam == "ling" [family]` | ling | drafting-mode |
+| `maya.py` | `set_drafting` | `fam == "ik2" [family]` | ik2 | drafting-mode |
+| `maya.py` | `set_drafting` | `fam == "hy4" [family]` | hy4 | drafting-mode |
+| `maya.py` | `set_drafting` | `fam in ("deepseek", "minimax") [family]` | ds4, mm3 | drafting-mode |
+| `maya.py` | `set_drafting` | `fam == "minimax" [family]` | mm3 | drafting-mode |
+| `maya.py` | `set_drafting` | `fam == "qwen" [family]` | maya | drafting-mode |
 | `maya.py` | `set_vram_reserve` | `family in ("glm", "qwen") and backend != "metal" [family]` | maya | vram-reserve |
 | `maya.py` | `set_vram_reserve` | `family == "deepseek" [family]` | ds4 | vram-reserve |
 | `maya.py` | `set_vram_reserve` | `family in ("minimax", "ling") [family]` | ling, mm3 | vram-reserve |

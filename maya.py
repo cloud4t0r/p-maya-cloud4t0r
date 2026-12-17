@@ -617,10 +617,13 @@ DS4_1214_UD = {"1214-gguf-q8": "UD-Q8_K_XL", "1214-gguf-q4": "UD-Q4_K_XL", "1214
                "1214-gguf-iq3_xxs": "UD-IQ3_XXS", "1214-gguf-iq3_s": "UD-IQ3_S", "1214-gguf-q3_k_xl": "UD-Q3_K_XL"}
 DS4_1214_MAYA = ("1214-maya-xs", "1214-maya-s")
 DS4_1214_QUANTS = DS4_1214_MAYA + tuple(DS4_1214_UD)
-# the ones the 1214 list shows, below Maya's Maya-XS: all nine (the owner, 15 Dec 2026 08:24), smallest first - a ladder
-# of sizes by the VRAM + RAM each needs ("memory_gb")
-DS4_1214_UD_LISTED = ("1214-gguf-iq1_s", "1214-gguf-iq1_m", "1214-gguf-iq2_xxs", "1214-gguf-q2_k_xl", "1214-gguf-iq3_xxs",
-                      "1214-gguf-iq3_s", "1214-gguf-q3_k_xl", "1214-gguf-q4", "1214-gguf-q8")
+# unsloth's low-bit 1214 GGUFs (IQ1 / IQ2 / Q2_K_XL) are unlisted from pickers (the owner, 17 Dec 2026); they still
+# work when added by name or by hand, and existing installs keep working.  Add IQ3 keys to Q.DS4_1214_RETIRED once
+# Maya-M lands.  Listed unsloth 1214 variants stay ordered smallest first by VRAM + RAM ("memory_gb").
+DS4_1214_RETIRED = Q.DS4_1214_RETIRED
+DS4_1214_UD_ALL = ("1214-gguf-iq1_s", "1214-gguf-iq1_m", "1214-gguf-iq2_xxs", "1214-gguf-q2_k_xl", "1214-gguf-iq3_xxs",
+                   "1214-gguf-iq3_s", "1214-gguf-q3_k_xl", "1214-gguf-q4", "1214-gguf-q8")
+DS4_1214_UD_LISTED = tuple(k for k in DS4_1214_UD_ALL if k not in DS4_1214_RETIRED)
 DS4_1214_MODEL_NAME = "deepseek-v4.1-flash-1214"
 DS4_EXE = BUILD / ("maya-ds4.exe" if WIN else "maya-ds4")
 DS4_MANIFEST = ROOT / "tools" / "ds4" / "download.json"
@@ -651,17 +654,20 @@ DS4_BY_HAND = ("gguf-q4",)
 # Q6_K or MXFP8; read from the SSD as every quant's).  --ds4-quant names one; as UD-Q4_K_XL, the list shows one only on
 # a PC that has it set up - but for DS4_UD_LISTED, which the list always shows
 DS4_UD = ("gguf-iq1_s", "gguf-iq1_m", "gguf-iq2_xxs", "gguf-q2_k_xl", "gguf-iq3_xxs", "gguf-iq3_s", "gguf-q3_k_xl")
-DS4_UD_LISTED = ("gguf-iq1_m", "gguf-iq3_s")   # (UD-IQ3_S: close to Q8's quality; listed between Maya-S and the Q8, the owner, v1.1.43; UD-IQ1_M before UD-IQ3_S, v1.1.44)
+DS4_UD_LISTED = ()   # (unsloth's 1017 UD GGUFs are no longer listed in the picker; see DS4_1017_RETIRED)
 # ... and orcarouter's abliterated model (its refusals removed from the weights) as GGUFs (download_gguf.json's
-# "abliterated": Mix-128G and Mix-256G, the experts in other low-bit types layer by layer; a gated repo, so its download
-# sends the user's Hugging Face token), in <models>/DeepSeek-V4.1-Flash-1017-abliterated-GGUF/<version>, served under a
-# name of its own.  Each version's shard 2 holds only the n-gram (Engram) table - DeepSeek's own, quantized - so it is
-# left out and Maya's Q6_K tables are read instead (ds4_abl_engram_step: one copy for both versions).  --ds4-quant
-# abliterated: the version that fits this PC's VRAM + RAM (ds4_abl_recommended)
+# "abliterated": Mix-128G and Mix-256G; no longer listed in the picker - still works when added by name or by hand)
 DS4_ABL = ("abliterated-128g", "abliterated-256g")
 DS4_ABL_ALIAS = "abliterated"
 DS4_ABL_MODEL_NAME = "deepseek-v4.1-flash-abliterated"
-DS4_DEFAULT_QUANT = "gguf-q8"
+# Other publishers' DeepSeek-V4.1-Flash-1017 GGUFs (unsloth's 1017 UD GGUFs and orcarouter's abliterated Mix-128G /
+# Mix-256G) are no longer listed in the setup picker or the Models page (the owner, 16-17 Dec 2026); they still work
+# when added by name (--ds4-quant) or by hand, and existing installs keep working.  Maya's own 1017 quants and every
+# EXL3 quant stay listed.
+DS4_1017_RETIRED = ("gguf-q8", "gguf-q4") + DS4_UD + DS4_ABL
+DS4_RETIRED = DS4_1017_RETIRED + DS4_1214_RETIRED
+DS4_OFFERED_QUANTS = tuple(k for k in DS4_QUANTS if k not in DS4_RETIRED)
+DS4_DEFAULT_QUANT = "exl3"
 DS4_GGUF_MIN_CC = 70
 # (the model's own reach, natively: 1M positions - its config's max_position_embeddings, nothing scaled; 512K and 1M
 # cost VRAM from the expert cache, about 1.1 KB a position on each GPU of a tensor-parallel group, and a full prompt
@@ -3319,11 +3325,10 @@ def choose_family(a, prev: dict) -> str:
              "; or its GGUF files you already have (--gguf-dir); NVIDIA and AMD, the experts that do not fit in VRAM "
              "from RAM and the SSD; text only."),
             (DS4, None,
-             "DeepSeek's DeepSeek-V4.1-Flash-1017 (748B) on its own engine: unsloth's GGUF (UD-Q8_K_XL, 508 GB; "
-             "NVIDIA from V100 on or AMD, Linux or Windows), orcarouter's abliterated one (Mix-128G or "
-             "Mix-256G, its refusals removed), turboderp's EXL3 quant at 2.25 bits or LibertAIDAI's at 2.9 or "
-             "3.5 bits with DeepSeek's two Engram tables (362 / 414 / 461 GB; NVIDIA V100 or newer, DSpark drafting, "
-             "pictures from RTX 30 / A100 on); "
+             "DeepSeek's DeepSeek-V4.1-Flash-1017 (748B, earlier checkpoint) on its own engine: Maya's own GGUF "
+             "quants (Maya-S ~340 GB, Maya-XS ~277 GB; NVIDIA from V100 on or AMD, Linux or Windows), or turboderp's "
+             "EXL3 quant at 2.25 bits or LibertAIDAI's at 2.9 or 3.5 bits with DeepSeek's two Engram tables (362 / 414 / "
+             "461 GB; NVIDIA V100 or newer or AMD, DSpark drafting, pictures); "
              f"fast with about {DS4_MEMORY_GB} GB of VRAM and RAM together{here}, with less the experts that do not "
              "fit are read from the SSD; tensor parallel across pairs of equal GPUs, a 256K context."),
             (MM3, None,
@@ -6758,6 +6763,124 @@ def set_arg(args: list, flag: str, value) -> None:
         args += [flag, str(value)]
 
 
+def drop_arg(args: list, flag: str) -> None:
+    """Remove every `flag value` pair from `args` in place."""
+    while flag in args[:-1]:
+        i = args.index(flag)
+        del args[i:i + 2]
+
+
+def set_drafting(cfg: dict, value: str) -> tuple[str | None, str | None]:
+    """--drafting given on a start (without --setup) applied to an existing config in place, matching the other
+    start-time overrides (--vram-reserve-mib, --mmap-experts, --fast-prefill, --mixed-gpus).  Returns
+    (summary_text, None) when applied or (None, warning_text) when the config cannot take that value."""
+    fam = config_family(cfg)
+    backend = cfg.get("backend", "cuda")
+    args = cfg.setdefault("args", [])
+    if backend == "metal":
+        return None, (f"--drafting is a setup setting on Metal: {ME} --setup --draft mtp|dflash2 picks the drafter; "
+                      "this start keeps the config as it is")
+    if fam == "qwen4moe":
+        mode = Q4S.drafting_of(value, [])
+        if backend == "intel" and mode != "off":
+            return None, "--drafting: drafting is not on Intel GPUs yet - this start keeps the config as it is"
+        set_arg(args, "--drafting", mode)
+        if isinstance(cfg.get("installer"), dict):
+            cfg["installer"]["drafting"] = mode
+        return f"{mode} (--drafting {mode})", None
+    if fam == "ling":
+        mode = "off" if value == "off" else "mtp" if value in ("mtp", "on") else "auto"
+        set_arg(args, "--drafting", mode)
+        if isinstance(cfg.get("installer"), dict):
+            cfg["installer"]["drafting"] = mode
+        return f"{mode} (--drafting {mode})", None
+    if fam == "ik2":
+        mode = value if value in ("on", "off") else "auto"
+        if backend == "intel" and mode != "off":
+            return None, "--drafting: drafting is not on Intel GPUs yet - this start keeps the config as it is"
+        set_arg(args, "--drafting", mode)
+        if isinstance(cfg.get("installer"), dict):
+            cfg["installer"]["drafting"] = mode
+        return f"{mode} (--drafting {mode})", None
+    if fam == "hy4":
+        if value == "dfly2" and Q.config_key(cfg) == HY4_Q4:
+            return None, "--drafting dfly2: this model has no DFly2 drafter - this start keeps the config as it is"
+        drop_arg(args, "--drafting")
+        args[:] = [x for x in args if x not in ("--mtp", "--dfly2")]
+        if value == "off":
+            if isinstance(cfg.get("installer"), dict):
+                cfg["installer"]["drafting"] = "off"
+            return "off", None
+        if value == "mtp" or (Q.config_key(cfg) == HY4_Q4 and value in ("on", "measure")):
+            args.append("--mtp")
+            put = "--mtp"
+        elif value == "dfly2":
+            args.append("--dfly2")
+            put = "--dfly2"
+        else:
+            mode = "on" if value == "on" else "auto"
+            args += ["--drafting", mode]
+            put = f"--drafting {mode}"
+        if isinstance(cfg.get("installer"), dict):
+            cfg["installer"]["drafting"] = "on"
+        return f"{value} ({put})", None
+    if fam in ("deepseek", "minimax"):
+        if value == "measure":
+            if isinstance(cfg.get("installer"), dict):
+                cfg["installer"].pop("speed_calibration", None)
+            return "measure (speed calibration)", None
+        on = value != "off"
+        if on:
+            pack = flag_value(args, "--pack")
+            if pack and (Path(pack) / "tensors.txt").is_file() and not CDS.has_drafter(cfg):
+                return None, "--drafting on: this pack has no DSpark drafter - this start keeps the config as it is"
+        mode = "on" if on else ("off" if fam == "minimax" else "none")
+        set_arg(args, "--dspark", mode)
+        cfg.setdefault("installer", {})["speed_calibration"] = {
+            "date": time.strftime("%Y-%m-%d %H:%M"), "version": maya_version(),
+            "skipped": "chosen", "kept": "dspark" if on else "none"}
+        return f"{'on' if on else 'off'} (--dspark {mode})", None
+    if fam == "qwen":
+        if value == "measure":
+            drop_arg(args, "--mtp-max-t")
+            if isinstance(cfg.get("installer"), dict):
+                cfg["installer"].pop("mtp_calibration", None)
+            return "measure (speed calibration)", None
+        on = value != "off"
+        if on:
+            drop_arg(args, "--mtp-max-t")
+            put = "mtp"
+        else:
+            set_arg(args, "--mtp-max-t", "1")
+            put = "--mtp-max-t 1"
+        cfg.setdefault("installer", {})["mtp_calibration"] = {
+            "date": time.strftime("%Y-%m-%d %H:%M"), "version": maya_version(),
+            "skipped": "chosen", "kept": "mtp" if on else "none"}
+        return f"{'on' if on else 'off'} ({put})", None
+    if backend == "intel" and value != "off":
+        return None, "--drafting: drafting is not on Intel GPUs yet - this start keeps the config as it is"
+    if g53_one_gpu_drafting(cfg):
+        if value == "measure":
+            if isinstance(cfg.get("installer"), dict):
+                cfg["installer"].pop("speed_calibration", None)
+            return "measure (speed calibration)", None
+        on = value != "off"
+        cfg.setdefault("env", {})["MAYA_GLM_MTP_DECODE"] = "1" if on else "0"
+        cfg.setdefault("installer", {})["speed_calibration"] = {
+            "date": time.strftime("%Y-%m-%d %H:%M"), "version": maya_version(),
+            "skipped": "chosen", "kept": "mtp" if on else "none"}
+        return f"{'on' if on else 'off'} (MAYA_GLM_MTP_DECODE={'1' if on else '0'})", None
+    if value == "off" and "--dflash" in args[:-1]:
+        drop_arg(args, "--dflash")
+        cfg.setdefault("installer", {})["draft"] = "mtp"
+        cfg.setdefault("installer", {})["speed_calibration"] = {
+            "date": time.strftime("%Y-%m-%d %H:%M"), "version": maya_version(),
+            "skipped": "chosen", "kept": "mtp"}
+        return "off (DFlash2 removed)", None
+    return None, (f"--drafting is a setup setting for this config: {ME} --setup --drafting {value} sets it up; "
+                  "this start keeps the config as it is")
+
+
 def set_vram_reserve(args: list, family: str, mib: int, backend: str | None = None) -> str | None:
     """--vram-reserve-mib N (#1026) as the family's engine takes it, written into its arguments (`args` changed in
     place): GLM-5.3-Flash's and Qwen's `maya` --vram-reserve-mib N (MiB), DeepSeek's maya-ds4 --reserve-mib N (MiB),
@@ -8620,6 +8743,7 @@ def server_command(cfg_path: Path, a) -> tuple:
             "log": cfg.get("log"), "key": (key or "").split(",")[0],      # (its dashboard reads /metrics with it)
             "gpus": [int(g) for g in gpus if g.strip().isdigit()]}         # (its load: one part each, in this order)
     env = dict(os.environ, MAYA_RESTART_ON_UPDATE="1")  # (the dashboard may update Maya)
+    retired = Q.retired_notice(cfg)
     if S.UI is not None:                               # (the setup's screen shows the same in its card, and reads
         env["PYTHONUNBUFFERED"] = "1"                  # the server's output from a pipe)
         found = S.amd_gpus() if cfg.get("backend") == "hip" else metal_gpus() if metal else \
@@ -8629,6 +8753,9 @@ def server_command(cfg_path: Path, a) -> tuple:
     say()
     say("  " + "-" * 100)
     say(f"  Starting {info['label'] or cfg.get('model_name', MODEL_NAME)} ({cfg_path.name}).")
+    if retired:
+        say(f"  Note: {retired}")
+        env["MAYA_DS4_RETIRED_NOTED"] = "1"            # (already shown here; serve/server.py does not repeat it)
     say(f"  Dashboard:        http://{here}:{port}/" if web else "  Dashboard:        off (\"web_ui\": false: the API only)")
     say(f"  API (OpenAI):     http://{here}:{port}/v1        (any model name; the API key: "
         + ("the one you set)" if key else "any)"))
@@ -9743,7 +9870,9 @@ def ds4_1214_ud_offered() -> list:
     side = un.get("side") or {}
     if not _ds4_pin_ready(side.get("revision"), (side.get("tables") or {}).get("files")):
         return []
-    return [k for k in DS4_1214_UD_LISTED if _ds4_pin_ready(un.get("revision"), ds4_1214_ud_entry(k).get("files"))]
+    return [k for k in DS4_1214_UD_LISTED
+            if ds4_1214_ud_entry(k).get("listed", True) is not False
+            and _ds4_pin_ready(un.get("revision"), ds4_1214_ud_entry(k).get("files"))]
 
 
 def ds4_1214_ud_span() -> str:
@@ -9961,7 +10090,7 @@ def ds4_gguf_model(quant: str) -> dict:
         q = (my.get("quants") or {}).get(DS4_QUANTS[quant]) or {}
         if not q.get("files"):
             fail(f"{DS4} {DS4_QUANTS[quant]} is not published yet",
-                 f"set up unsloth's GGUF meanwhile: {ME} --setup --model {DS4} --ds4-quant gguf-q8")
+                 f"set up {DS4_1214} meanwhile: {ME} --setup --model {Q.setup_id('deepseek', '1214-maya-xs')}")
         about, repo, revision = (f"{DS4} {DS4_QUANTS[quant]}, Maya's quant ({q.get('about', 'the experts in 2-3 bits')})",
                                  my["repo"], my["revision"])
     else:
@@ -10375,9 +10504,15 @@ def ds4_vision_step(a, pc: dict, d: Path, mmproj: bool = False, v: Path | None =
 
 
 def choose_ds4_quant(a, prev: dict) -> str:
-    """--ds4-quant, else the one set up before, else asked (the GGUF at Q8 recommended)."""
+    """--ds4-quant, else the one set up before, else asked (Maya's own 1017 quants and the EXL3 quants; hidden
+    third-party 1017 GGUFs are shown only for an existing install, and still accepted when named explicitly)."""
     if getattr(a, "ds4_quant", None):
-        return ds4_abl_recommended(getattr(a, "backend", None) == "hip") if a.ds4_quant == DS4_ABL_ALIAS else a.ds4_quant
+        q = ds4_abl_recommended(getattr(a, "backend", None) == "hip") if a.ds4_quant == DS4_ABL_ALIAS else a.ds4_quant
+        if q in DS4_RETIRED:
+            note = Q.retired_notice({"installer": {"family": "deepseek", "ds4_quant": q}}, manual=True)
+            if note:
+                warn(note)
+        return q
     if getattr(a, "backend", None) == "intel":         # (an Arc card runs the 1214 Maya-XS alone: INTEL_DS4_QUANTS)
         a.ds4_1214 = True
     if getattr(a, "ds4_1214", False):
@@ -10393,10 +10528,9 @@ def choose_ds4_quant(a, prev: dict) -> str:
         ccs = []
     exl3_ok = hip or not ccs or max(ccs) >= DS4_MIN_CC
     before = (prev.get("installer") or {}).get("ds4_quant")
-    keys = maya + list(DS4_ABL) + list(DS4_UD_LISTED) + [
-        k for k in DS4_QUANTS if k not in DS4_MAYA + DS4_ABL + DS4_UD_LISTED + tuple(DS4_1214_UD) and (exl3_ok or k not in DS4_EXL3)
-                                   and (k not in DS4_BY_HAND + DS4_UD or k == before)]   # (a chosen-by-hand one: only where it is installed)
-    abl = ds4_abl_recommended(hip)
+    keys = maya + [
+        k for k in DS4_QUANTS if k not in DS4_MAYA + tuple(DS4_1214_UD) and (exl3_ok or k not in DS4_EXL3)
+                                 and (k not in DS4_1017_RETIRED or k == before)]   # (hidden ones: only where installed)
     # Maya's quants by this PC's VRAM + RAM (fit_recommendation): no larger than Maya-S (the first listed), the cache
     # at the default context on each GPU (ds4_kv_gb)
     gpus = setup_gpus(a)
@@ -10406,7 +10540,8 @@ def choose_ds4_quant(a, prev: dict) -> str:
         ram = 0.0
     rec = fit_recommendation({k: ds4_memory_gb(k) for k in maya}, gpus, ram,
                              ds4_kv_gb(DS4_DEFAULT_CONTEXT, len(gpus)), maya[0]) if maya else keys[0]
-    default = before if before in keys else rec if maya else DS4_DEFAULT_QUANT
+    default = before if before in keys else rec if maya else (
+        DS4_DEFAULT_QUANT if DS4_DEFAULT_QUANT in keys else keys[0])
     gb = {k: ds4_gguf_model(k)["download_gb"] for k in maya + [k for k in DS4_ABL + DS4_UD if k in keys]}
     for k in DS4_ABL + ("maya-xs",):   # (as the other entries: the whole download, Maya's n-gram tables with it)
         if k in gb:
@@ -10460,8 +10595,7 @@ def choose_ds4_quant(a, prev: dict) -> str:
                                              "the memory: the experts that do not", "fit in VRAM are read from RAM and "
                                              "the SSD. The EXL3 quants need a V100 or newer, or AMD, and "
                                              f"~{DS4_EXL3['exl3-2.25']['memory_gb']} / ~230 / ~280 GB of VRAM + RAM:"],
-                  [(label[k][0], "recommended" if k == rec else
-                    "abliterated: fits this PC" if k == abl else None, label[k][1]) for k in keys],
+                  [(label[k][0], "recommended" if k == rec else None, label[k][1]) for k in keys],
                   keys.index(default), a.yes or a.check)
     return keys[pick]
 
@@ -11241,6 +11375,10 @@ def set_up_ds4(a, prev: dict) -> Path | None:
                                                  " (a gated repo: your Hugging Face token)" if quant in DS4_ABL else
                                                  " (unsloth's GGUF)" if gguf else
                                                  f" ({DS4_EXL3[quant]['by']}'s EXL3 quant at {DS4_EXL3[quant]['bits']} bits)"))
+    if quant in DS4_RETIRED and not getattr(a, "ds4_quant", None):
+        note = Q.retired_notice({"installer": {"family": "deepseek", "ds4_quant": quant}}, manual=False)
+        if note:
+            warn(note)
     vram = sum(g.get("vram_gb", 0) for g in pc["gpus"])
     par = getattr(a, "parallel", None) or int(flag_value(prev_args, "--parallel") or 1)   # (--parallel: kept)
     rec = ds4_recommended_context(vram, mem_gb()[0], ds4_memory_gb(quant), len(pc["gpus"]), par)
@@ -16288,6 +16426,11 @@ def model_option(a) -> str | None:
     minimax-maya-xs ...), a quant's full name (MiniMax-M3.1-Flash-Maya-XS) or any name it took before (Maya-S24,
     EXL3-3.05bpw, DeepSeek-V4.1-Flash-1017 ...; --mm3-quant gguf-xs as maya-xs).  The error for a name it does not
     know, or for a quant --ds4-quant / --mm3-quant names otherwise; else None."""
+    if getattr(a, "ds4_quant", None):
+        dq = a.ds4_quant
+        if dq not in DS4_QUANTS and dq != DS4_ABL_ALIAS:
+            return (f"--ds4-quant {dq}: not a known DeepSeek quant - one of "
+                    + ", ".join(DS4_OFFERED_QUANTS))
     if getattr(a, "mm3_quant", None):
         a.mm3_quant = Q.MM3_QUANT_ALIASES.get(a.mm3_quant, a.mm3_quant)
     if getattr(a, "qwen3next_quant", None):           # (Qwen3-Coder-Next's quants: "UD-Q4_K_XL" too)
@@ -16433,21 +16576,15 @@ def main() -> int:
                                         "MiniMax-M3.1-Flash at any bit rate (whole by its own index; its own sampling "
                                         "and chat template are used); it must be writable - the pack is written inside "
                                         "it")
-    ap.add_argument("--ds4-quant", choices=list(DS4_QUANTS) + [DS4_ABL_ALIAS],
-                    help=f"{DS4}'s files: maya-s = Maya's quant (the experts in 2-3 bits; the default once "
-                         "published; maya-m: 3.4 bits, once published; maya-xs: ~1.6 bits, with its own "
-                         "2-bit drafter: the whole model in a 128 GB PC's memory), gguf-q8 = unsloth's UD-Q8_K_XL GGUF, gguf-q4 = its UD-Q4_K_XL "
-                         "(dense weights Q8_0: less VRAM; chosen by hand only, not in the setup's list), gguf-iq1_s / gguf-iq1_m / "
-                         "gguf-iq2_xxs / gguf-q2_k_xl / gguf-iq3_xxs / gguf-iq3_s / gguf-q3_k_xl = its smaller UD quants (experts "
-                         "1.6-3.5 bits; chosen by hand too), exl3 = LibertAIDAI's EXL3 quant at 2.9 bits, exl3-3.5 = its "
-                         "3.5-bit quant (closer to the original; ~280 GB of VRAM + RAM), exl3-2.25 = turboderp's EXL3 "
-                         f"quant at 2.25 bits (~{DS4_EXL3['exl3-2.25']['memory_gb']} GB of VRAM + RAM; all three V100 or "
-                         "newer, or AMD); "
-                         "abliterated-128g / abliterated-256g = orcarouter's abliterated model (its refusals removed) "
-                         "as its Mix-128G / Mix-256G GGUF (~114 / ~236 GB of VRAM + RAM, with Maya's Q6_K n-gram "
-                         "tables; a gated repo: HF_TOKEN or `hf auth login`), abliterated = the one that fits this "
-                         "PC; a Maya "
-                         "quant also as --model deepseek-maya-s / -maya-m / -maya-xs")
+    ap.add_argument("--ds4-quant", metavar="QUANT",
+                    help=f"{DS4}'s files: maya-s = Maya's quant (the experts in 2-3 bits; the default; maya-m: 3.4 "
+                         "bits, once published; maya-xs: ~1.6 bits, with its own 2-bit drafter: the whole model in a "
+                         "128 GB PC's memory), exl3 = LibertAIDAI's EXL3 quant at 2.9 bits, exl3-3.5 = its 3.5-bit "
+                         f"quant (closer to the original; ~280 GB of VRAM + RAM), exl3-2.25 = turboderp's EXL3 quant "
+                         f"at 2.25 bits (~{DS4_EXL3['exl3-2.25']['memory_gb']} GB of VRAM + RAM; all three V100 or "
+                         "newer, or AMD); a Maya quant also as --model deepseek-maya-s / -maya-m / -maya-xs. "
+                         f"For {DS4_1214}: 1214-maya-xs (recommended), 1214-maya-s, or 1214-gguf-iq3_xxs .. 1214-gguf-q8 "
+                         "(also --model deepseek-1214-maya-xs / -maya-s / deepseek-1214-ud-*)")
     ap.add_argument("--mm3-quant", choices=list(MM3_QUANTS) + list(Q.MM3_QUANT_ALIASES),
                     help=f"{MM3}'s files: exl3 = Mia-AiLab's EXL3 quant at 3.5 bits (NVIDIA; pictures, DSpark), "
                          "maya-xs (or gguf-xs) = Maya's MiniMax-M3.1-Flash-Maya-XS (experts ~1.6 bits, ~93 GB: a 128 GB "
@@ -16668,6 +16805,14 @@ def main() -> int:
             pick = have[int(ask("Which one?", [str(i) for i in range(1, len(have) + 1)], "1", a.yes)) - 1]
         picked = read_json(pick)
         check_parallel(a, config_family(picked), picked)
+        if getattr(a, "drafting", None):   # (given on a start too: written into the config, which keeps it)
+            cfg = read_json(pick)
+            put, why = set_drafting(cfg, a.drafting)
+            if put is None:
+                warn(why)
+            else:
+                pick.write_text(json.dumps(N.env_out(cfg), indent=1), encoding="utf-8")
+                ok(f"{pick.name}: drafting {put}")
         if getattr(a, "fast_drafting", None):   # (a setup setting: the cache's rows are worked out with the context)
             warn(f"--fast-drafting is a setup setting of Hy4-Flash: {ME} --setup --fast-drafting {a.fast_drafting} "
                  "sets it up; this start keeps the config as it is")

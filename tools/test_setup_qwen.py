@@ -83,8 +83,10 @@ class Names(unittest.TestCase):
         self.assertTrue(about.startswith("Qwen-3.8-Flash-Next: 180B"), about)
         self.assertNotIn("CYBER-FROST", about)
         self.assertNotIn("CYBER-FROST-3.8-PS", about)
-        self.assertIn("UD-Q8_K_XL", rows[5][2])
+        self.assertIn("Maya-S", rows[5][2])
+        self.assertNotIn("UD-Q8_K_XL", rows[5][2])
         self.assertNotIn("UD-Q4_K_XL", rows[5][2])
+        self.assertNotIn("orcarouter", rows[5][2])
 
     def test_family(self):
         with tempfile.TemporaryDirectory() as t:
