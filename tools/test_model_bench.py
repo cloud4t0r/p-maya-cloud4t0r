@@ -393,6 +393,56 @@ class DefaultsTests(unittest.TestCase):
         self.assertEqual(a.gsm8k_max_tokens, 8192)
         self.assertEqual(a.mmlu_retry_max_tokens, 4096)
         self.assertEqual(a.gsm8k_retry_max_tokens, 16384)
+        self.assertEqual(a.mmlu_sample, 0)
+        self.assertEqual(a.gsm8k_sample, 0)
+        self.assertEqual(a.sample_seed, MB.DEFAULT_SAMPLE_SEED)
+
+
+class SamplingTests(unittest.TestCase):
+    def test_mmlu_subset_is_stratified_and_deterministic(self):
+        rows = ([{"subject": "a"}] * 100 + [{"subject": "b"}] * 50 + [{"subject": "c"}] * 50)
+        s1 = MB.select_mmlu_subset(rows, 40, seed=7)
+        s2 = MB.select_mmlu_subset(rows, 40, seed=7)
+        s3 = MB.select_mmlu_subset(rows, 40, seed=8)
+        self.assertEqual(s1, s2)
+        self.assertNotEqual(s1, s3)
+        self.assertEqual(len(s1), 40)
+        self.assertEqual(len(set(s1)), 40)
+        self.assertEqual(s1, sorted(s1))
+        counts = {}
+        for i in s1:
+            counts[rows[i]["subject"]] = counts.get(rows[i]["subject"], 0) + 1
+        self.assertEqual(counts, {"a": 20, "b": 10, "c": 10})
+        self.assertEqual(MB.select_mmlu_subset(rows, 0), list(range(len(rows))))
+        self.assertEqual(MB.select_mmlu_subset(rows, 1000), list(range(len(rows))))
+
+    def test_mmlu_subset_gives_every_subject_at_least_one(self):
+        rows = [{"subject": f"s{i}"} for i in range(10) for _ in range(5)]   # 10 subjects, 50 rows
+        idx = MB.select_mmlu_subset(rows, 10, seed=1)
+        self.assertEqual(len(idx), 10)
+        self.assertEqual({rows[i]["subject"] for i in idx}, {f"s{i}" for i in range(10)})
+
+    def test_gsm8k_subset_is_deterministic(self):
+        rows = [{"question": str(i)} for i in range(100)]
+        s1 = MB.select_gsm8k_subset(rows, 10, seed=7)
+        self.assertEqual(s1, MB.select_gsm8k_subset(rows, 10, seed=7))
+        self.assertNotEqual(s1, MB.select_gsm8k_subset(rows, 10, seed=8))
+        self.assertEqual(len(s1), 10)
+        self.assertEqual(len(set(s1)), 10)
+        self.assertEqual(s1, sorted(s1))
+        self.assertEqual(MB.select_gsm8k_subset(rows, 0), list(range(100)))
+        self.assertEqual(MB.select_gsm8k_subset(rows, 500), list(range(100)))
+
+    def test_sample_progress_path_differs_from_full_run(self):
+        a = SimpleNamespace(progress=None, data_dir="/tmp/x", mmlu_shots=0, gsm8k_shots=0,
+                            mmlu_max_tokens=2048, gsm8k_max_tokens=8192, dataset_limit=0,
+                            mmlu_sample=0, gsm8k_sample=0, sample_seed=1)
+        full = MB._progress_path(a, "m", "mod", "lab", ["mmlu", "gsm8k"])
+        a.mmlu_sample, a.gsm8k_sample = 1000, 300
+        sample = MB._progress_path(a, "m", "mod", "lab", ["mmlu", "gsm8k"])
+        self.assertNotEqual(full, sample)
+        a.sample_seed = 2
+        self.assertNotEqual(sample, MB._progress_path(a, "m", "mod", "lab", ["mmlu", "gsm8k"]))
 
 
 class DatasetTests(unittest.TestCase):
@@ -438,6 +488,34 @@ class DatasetTests(unittest.TestCase):
         self.assertTrue(MB.gsm8k_correct("18.0", "18"))
         self.assertFalse(MB.gsm8k_correct("17", "18"))
         self.assertFalse(MB.gsm8k_correct(None, "18"))
+
+    def test_mmlu_sample_run(self):
+        import re as _re
+        with tempfile.TemporaryDirectory() as d:
+            dd = Path(d) / "data"
+            dd.mkdir()
+            rows = []
+            for i in range(10):
+                rows.append({"question": f"Q{i}?", "subject": "a" if i < 6 else "b",
+                             "choices": ["1", "2", "3", "4"], "answer": i % 4})
+            (dd / "mmlu_test.jsonl").write_text("\n".join(json.dumps(r) for r in rows))
+            prog = Path(d) / "p.jsonl"
+
+            def fake(base, body, timeout, key):
+                q = body["messages"][0]["content"]
+                m = _re.search(r"Q(\d+)\?", q)
+                i = int(m.group(1)) if m else 0
+                return {"content": "ABCD"[rows[i]["answer"]], "finish_reason": "stop", "truncated": False,
+                        "reasoning": "", "elapsed": 0.1, "tool_calls": []}
+
+            a = self.args(dd, mmlu_sample=5, sample_seed=3)
+            with patch.object(MB, "stream_chat", side_effect=fake):
+                s = MB.run_mmlu(a, "http://x", None, "m", "mach", "lab", prog)
+            self.assertEqual((s["total"], s["sample"], s["dataset_total"]), (5, 5, 10))
+            self.assertEqual(s["correct"], 5)
+            self.assertEqual(s["subjects"]["a"]["total"], 3)
+            self.assertEqual(s["subjects"]["b"]["total"], 2)
+            self.assertEqual(len(MB._read_jsonl(prog)), 5)
 
     def test_mmlu_run_cache_resume_and_limit(self):
         with tempfile.TemporaryDirectory() as d:

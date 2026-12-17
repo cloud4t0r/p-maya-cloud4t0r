@@ -35,8 +35,14 @@ Full public datasets with --datasets mmlu,gsm8k:
     4096, --gsm8k-retry-max-tokens 16384); one still cut is recorded as truncated and counted in the summary and report,
     and on a rerun (same progress file) truncated rows are run again instead of reused. The default first-pass caps
     are 2048 tokens for MMLU (--mmlu-max-tokens) and 8192 for GSM8K (--gsm8k-max-tokens).
+  - Representative subsets: --mmlu-sample N takes N questions stratified by subject (each subject's share of the
+    full test split, largest-remainder allocation) and --gsm8k-sample N takes a uniform random sample; both are
+    deterministic for a given --sample-seed (default 20261217) and their own progress file. A quick comparable run:
+    --mmlu-sample 1000 --gsm8k-sample 300.
 
     python tools/model_bench.py run --label qwen4 --skip-intel --skip-speed --datasets mmlu,gsm8k --mmlu-shots 5 --gsm8k-shots 8
+    python tools/model_bench.py run --label qwen4-subset --skip-intel --skip-speed --datasets mmlu,gsm8k \\
+        --mmlu-sample 1000 --gsm8k-sample 300
 
 The suite is compact on purpose - a quick, repeatable signal across models/quantisations/settings, not a
 replacement for MMLU/lm-evaluation-harness. Every record also keeps the machine, platform, served model, git
@@ -65,6 +71,7 @@ import json
 import math
 import os
 import platform
+import random
 import re
 import socket
 import statistics
@@ -875,11 +882,65 @@ def gsm8k_prompt(row: dict, shots: list[dict] | None = None) -> str:
     return "\n".join(lines)
 
 
+DEFAULT_SAMPLE_SEED = 20261217
+
+
+def select_mmlu_subset(rows: list[dict], n: int, seed: int = DEFAULT_SAMPLE_SEED) -> list[int]:
+    """Indices of a deterministic representative MMLU sample: each subject keeps its share of the full test split
+    (largest-remainder allocation, at least one per subject when n >= 57), sampled with a fixed seed."""
+    total = len(rows)
+    if not n or n >= total:
+        return list(range(total))
+    if n < 1:
+        return []
+    by_subject: dict[str, list[int]] = {}
+    for i, r in enumerate(rows):
+        by_subject.setdefault(str(r.get("subject", "")), []).append(i)
+    subjects = sorted(by_subject)
+    counts = {s: len(by_subject[s]) for s in subjects}
+    exact = {s: n * counts[s] / total for s in subjects}
+    floor_n = 1 if n >= len(subjects) else 0
+    alloc = {s: min(counts[s], max(floor_n, int(math.floor(exact[s])))) for s in subjects}
+    while sum(alloc.values()) < n:
+        cand = [s for s in subjects if alloc[s] < counts[s]]
+        if not cand:
+            break
+        s = max(cand, key=lambda x: (exact[x] - alloc[x], -counts[x], x))
+        alloc[s] += 1
+    while sum(alloc.values()) > n:
+        cand = [s for s in subjects if alloc[s] > floor_n]
+        s = max(cand, key=lambda x: (alloc[x] - exact[x], x))
+        alloc[s] -= 1
+    rng = random.Random(f"{seed}:mmlu")
+    out: list[int] = []
+    for s in subjects:
+        k = alloc.get(s, 0)
+        if k > 0:
+            out.extend(rng.sample(by_subject[s], k))
+    return sorted(out)
+
+
+def select_gsm8k_subset(rows: list[dict], n: int, seed: int = DEFAULT_SAMPLE_SEED) -> list[int]:
+    """Indices of a deterministic uniform random sample of the GSM8K test split."""
+    total = len(rows)
+    if not n or n >= total:
+        return list(range(total))
+    if n < 1:
+        return []
+    rng = random.Random(f"{seed}:gsm8k")
+    return sorted(rng.sample(range(total), n))
+
+
 def _progress_path(a, machine: str, model: str, label: str, datasets: list[str]) -> Path:
     if a.progress:
         return Path(a.progress).expanduser()
-    key = json.dumps([machine, model, label, datasets, a.mmlu_shots, a.gsm8k_shots, a.mmlu_max_tokens,
-                      a.gsm8k_max_tokens, a.dataset_limit], sort_keys=True)
+    key_parts = [machine, model, label, datasets, a.mmlu_shots, a.gsm8k_shots, a.mmlu_max_tokens,
+                 a.gsm8k_max_tokens, a.dataset_limit]
+    ms = int(getattr(a, "mmlu_sample", 0) or 0)
+    gs = int(getattr(a, "gsm8k_sample", 0) or 0)
+    if ms or gs:
+        key_parts += [ms, gs, int(getattr(a, "sample_seed", DEFAULT_SAMPLE_SEED))]
+    key = json.dumps(key_parts, sort_keys=True)
     name = hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
     return Path(a.data_dir).expanduser() / "progress" / f"{name}.jsonl"
 
@@ -932,19 +993,27 @@ def run_mmlu(a, base: str, key: str | None, model: str, machine: str, label: str
     data_dir = Path(a.data_dir).expanduser()
     all_rows = fetch_mmlu_split("test", data_dir)
     available = len(all_rows)
-    rows = all_rows[:a.dataset_limit] if a.dataset_limit and a.dataset_limit > 0 else all_rows
+    sample_n = int(getattr(a, "mmlu_sample", 0) or 0)
+    seed = int(getattr(a, "sample_seed", DEFAULT_SAMPLE_SEED))
+    selected = (select_mmlu_subset(all_rows, sample_n, seed)
+                if sample_n and sample_n < len(all_rows) else list(range(len(all_rows))))
+    if a.dataset_limit and a.dataset_limit > 0:
+        selected = selected[:a.dataset_limit]
+    sel_set = set(selected)
     dev_by_subject: dict[str, list[dict]] = {}
     if a.mmlu_shots > 0:
         for ex in fetch_mmlu_split("dev", data_dir):
             dev_by_subject.setdefault(ex.get("subject", ""), []).append(ex)
     loaded = _load_progress(progress, "mmlu")
     # (an answer cut by max_tokens is not final: rerun it on resume even if its line is in the progress file)
-    results = {i: r for i, r in loaded.items() if i < len(rows) and not r.get("truncated")}
-    todo = [i for i in range(len(rows)) if i not in results]
-    print(f"[mmlu] {len(rows)} questions ({a.mmlu_shots}-shot, max_tokens={a.mmlu_max_tokens}), "
+    results = {i: r for i, r in loaded.items() if i in sel_set and not r.get("truncated")}
+    todo = [i for i in selected if i not in results]
+    desc = (f"{len(selected)} sampled of {available} questions" if sample_n and sample_n < available
+            else f"{len(selected)} questions")
+    print(f"[mmlu] {desc} ({a.mmlu_shots}-shot, max_tokens={a.mmlu_max_tokens}, sample seed {seed}), "
           f"{len(results)} already done, {len(todo)} to run", flush=True)
     for k, i in enumerate(todo, 1):
-        row = rows[i]
+        row = all_rows[i]
         shots = dev_by_subject.get(row.get("subject", ""), [])[:a.mmlu_shots] if a.mmlu_shots > 0 else []
         res = _ask_with_retry(base, key, model, mmlu_prompt(row, shots), a.mmlu_max_tokens,
                               getattr(a, "mmlu_retry_max_tokens", 4096), a.timeout)
@@ -961,21 +1030,21 @@ def run_mmlu(a, base: str, key: str | None, model: str, machine: str, label: str
         if not a.quiet and (k % 100 == 0 or k == len(todo)):
             c = sum(1 for r in results.values() if r["correct"])
             t = sum(1 for r in results.values() if r.get("truncated"))
-            print(f"[mmlu] {len(results)}/{len(rows)} done ({100.0 * len(results) / max(1, len(rows)):.1f}%) - "
+            print(f"[mmlu] {len(results)}/{len(selected)} done ({100.0 * len(results) / max(1, len(selected)):.1f}%) - "
                   f"accuracy {100.0 * c / max(1, len(results)):.1f}%"
                   + (f", {t} truncated" if t else ""), flush=True)
     subjects: dict[str, dict] = {}
     for i, r in results.items():
-        if i >= len(rows):
-            continue
-        s = (rows[i].get("subject", "") if i < len(rows) else r.get("subject", ""))
+        s = all_rows[i].get("subject", "") if i < len(all_rows) else r.get("subject", "")
         slot = subjects.setdefault(s, {"correct": 0, "total": 0})
         slot["total"] += 1
         slot["correct"] += 1 if r.get("correct") else 0
     for s, slot in subjects.items():
         slot["pct"] = round(100.0 * slot["correct"] / slot["total"], 1) if slot["total"] else None
-    summ = _dataset_summary(len(rows), results, {"shots": a.mmlu_shots, "subjects": subjects,
-                                                 "progress": str(progress)}, available=available)
+    extra = {"shots": a.mmlu_shots, "subjects": subjects, "progress": str(progress)}
+    if sample_n and sample_n < available:
+        extra.update({"sample": len(selected), "sample_seed": seed, "dataset_total": available})
+    summ = _dataset_summary(len(selected), results, extra, available=available)
     return summ
 
 
@@ -983,15 +1052,23 @@ def run_gsm8k(a, base: str, key: str | None, model: str, machine: str, label: st
     data_dir = Path(a.data_dir).expanduser()
     all_rows = fetch_gsm8k_split("test", data_dir)
     available = len(all_rows)
-    rows = all_rows[:a.dataset_limit] if a.dataset_limit and a.dataset_limit > 0 else all_rows
+    sample_n = int(getattr(a, "gsm8k_sample", 0) or 0)
+    seed = int(getattr(a, "sample_seed", DEFAULT_SAMPLE_SEED))
+    selected = (select_gsm8k_subset(all_rows, sample_n, seed)
+                if sample_n and sample_n < len(all_rows) else list(range(len(all_rows))))
+    if a.dataset_limit and a.dataset_limit > 0:
+        selected = selected[:a.dataset_limit]
+    sel_set = set(selected)
     shots_rows = fetch_gsm8k_split("train", data_dir)[:a.gsm8k_shots] if a.gsm8k_shots > 0 else []
     loaded = _load_progress(progress, "gsm8k")
-    results = {i: r for i, r in loaded.items() if i < len(rows) and not r.get("truncated")}
-    todo = [i for i in range(len(rows)) if i not in results]
-    print(f"[gsm8k] {len(rows)} questions ({a.gsm8k_shots}-shot, max_tokens={a.gsm8k_max_tokens}), "
+    results = {i: r for i, r in loaded.items() if i in sel_set and not r.get("truncated")}
+    todo = [i for i in selected if i not in results]
+    desc = (f"{len(selected)} sampled of {available} questions" if sample_n and sample_n < available
+            else f"{len(selected)} questions")
+    print(f"[gsm8k] {desc} ({a.gsm8k_shots}-shot, max_tokens={a.gsm8k_max_tokens}, sample seed {seed}), "
           f"{len(results)} already done, {len(todo)} to run", flush=True)
     for k, i in enumerate(todo, 1):
-        row = rows[i]
+        row = all_rows[i]
         ref = extract_gsm8k_answer(row.get("answer", ""))
         res = _ask_with_retry(base, key, model, gsm8k_prompt(row, shots_rows), a.gsm8k_max_tokens,
                               getattr(a, "gsm8k_retry_max_tokens", 16384), a.timeout)
@@ -1008,12 +1085,13 @@ def run_gsm8k(a, base: str, key: str | None, model: str, machine: str, label: st
         if not a.quiet and (k % 100 == 0 or k == len(todo)):
             c = sum(1 for r in results.values() if r["correct"])
             t = sum(1 for r in results.values() if r.get("truncated"))
-            print(f"[gsm8k] {len(results)}/{len(rows)} done ({100.0 * len(results) / max(1, len(rows)):.1f}%) - "
+            print(f"[gsm8k] {len(results)}/{len(selected)} done ({100.0 * len(results) / max(1, len(selected)):.1f}%) - "
                   f"accuracy {100.0 * c / max(1, len(results)):.1f}%"
                   + (f", {t} truncated" if t else ""), flush=True)
-    summ = _dataset_summary(len(rows), results, {"shots": a.gsm8k_shots,
-                                                 "max_tokens": a.gsm8k_max_tokens,
-                                                 "progress": str(progress)}, available=available)
+    extra = {"shots": a.gsm8k_shots, "max_tokens": a.gsm8k_max_tokens, "progress": str(progress)}
+    if sample_n and sample_n < available:
+        extra.update({"sample": len(selected), "sample_seed": seed, "dataset_total": available})
+    summ = _dataset_summary(len(selected), results, extra, available=available)
     return summ
 
 
@@ -1200,7 +1278,12 @@ def run_bench(a) -> int:
             print(f"{name}_index: {g['index']} ({g['passed']}/{g['total']}{extra})")
     for name, res in (("mmlu", mmlu_res), ("gsm8k", gsm8k_res)):
         if res:
-            lim = f" limited to {res['total']}/{res['available']}" if res.get("limited") else ""
+            if res.get("sample"):
+                lim = f" sample {res['total']}/{res.get('dataset_total', res['available'])}"
+            elif res.get("limited"):
+                lim = f" limited to {res['total']}/{res['available']}"
+            else:
+                lim = ""
             tr = f", {res['truncated']} truncated (rerun resumes them)" if res.get("truncated") else ""
             print(f"{name}: {res['index']}% ({res['correct']}/{res['total']}, {res.get('shots', 0)}-shot{lim}{tr})")
     if speed:
@@ -1272,6 +1355,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="when a GSM8K answer hits max_tokens, retry once with this budget (default 16384)")
     r.add_argument("--dataset-limit", type=int, default=0,
                    help="run only the first N rows of each dataset (0: the full test split)")
+    r.add_argument("--mmlu-sample", type=int, default=0,
+                   help="run a representative sample of N MMLU test questions (stratified by subject); 0 = all")
+    r.add_argument("--gsm8k-sample", type=int, default=0,
+                   help="run a random sample of N GSM8K test questions; 0 = all")
+    r.add_argument("--sample-seed", type=int, default=DEFAULT_SAMPLE_SEED,
+                   help=f"seed for --mmlu-sample / --gsm8k-sample (default {DEFAULT_SAMPLE_SEED})")
     r.add_argument("--progress", default=None,
                    help="JSONL progress file for resuming dataset runs (default: derived under --data-dir)")
     r.add_argument("--quiet", action="store_true", help="no per-task lines")
