@@ -1027,7 +1027,7 @@ def run_mmlu(a, base: str, key: str | None, model: str, machine: str, label: str
                "answer": ans[:200]}
         results[i] = rec
         _append_progress(progress, rec)
-        if not a.quiet and (k % 100 == 0 or k == len(todo)):
+        if not a.quiet and (k % 20 == 0 or k == len(todo)):
             c = sum(1 for r in results.values() if r["correct"])
             t = sum(1 for r in results.values() if r.get("truncated"))
             print(f"[mmlu] {len(results)}/{len(selected)} done ({100.0 * len(results) / max(1, len(selected)):.1f}%) - "
@@ -1082,7 +1082,7 @@ def run_gsm8k(a, base: str, key: str | None, model: str, machine: str, label: st
                "answer": ans[:300]}
         results[i] = rec
         _append_progress(progress, rec)
-        if not a.quiet and (k % 100 == 0 or k == len(todo)):
+        if not a.quiet and (k % 20 == 0 or k == len(todo)):
             c = sum(1 for r in results.values() if r["correct"])
             t = sum(1 for r in results.values() if r.get("truncated"))
             print(f"[gsm8k] {len(results)}/{len(selected)} done ({100.0 * len(results) / max(1, len(selected)):.1f}%) - "
