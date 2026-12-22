@@ -1176,7 +1176,13 @@ class Settings(unittest.TestCase):
                     ("maya-deepseek-1214-ud-iq1_s.json", "1214-gguf-iq1_s", "unsloth UD-IQ1_S",
                      "DeepSeek V4.1 1214 · unsloth UD-IQ1_S"),
                     ("maya-deepseek-1214-ud-q2_k_xl.json", "1214-gguf-q2_k_xl", "unsloth UD-Q2_K_XL",
-                     "DeepSeek V4.1 1214 · unsloth UD-Q2_K_XL")]
+                     "DeepSeek V4.1 1214 · unsloth UD-Q2_K_XL"),
+                    ("maya-deepseek-1214-ud-iq3_xxs.json", "1214-gguf-iq3_xxs", "unsloth UD-IQ3_XXS",
+                     "DeepSeek V4.1 1214 · unsloth UD-IQ3_XXS"),
+                    ("maya-deepseek-1214-ud-iq3_s.json", "1214-gguf-iq3_s", "unsloth UD-IQ3_S",
+                     "DeepSeek V4.1 1214 · unsloth UD-IQ3_S"),
+                    ("maya-deepseek-1214-ud-q3_k_xl.json", "1214-gguf-q3_k_xl", "unsloth UD-Q3_K_XL",
+                     "DeepSeek V4.1 1214 · unsloth UD-Q3_K_XL")]
         ds_paths = [ds4_cfg(self.d, name=n, quant=q) for n, q, _, _ in ds_cases]
         with mock.patch.object(M, "machine_gpus", return_value=[]):
             out = M.listing(self.d, None)
@@ -1842,6 +1848,31 @@ class Ablate(unittest.TestCase):
         self.assertFalse(M.choices(cfg)["ablate"]["available"])
         self.assertEqual(M.choices(cfg)["ablate"]["why"], "not available for this model")
         self.assertNotIn("--ablate", M.ablate_args(cfg, list(cfg["args"])))
+
+    def test_nemochonk_ablate(self):
+        cfg = {
+            "exe": str(self.d / "maya-nemochonk"),
+            "backend": "hip",
+            "gpu": [0, 1],
+            "args": ["--serve", "--backend", "hip", "--model", str(self.d / "nc.gguf"),
+                     "--max-context", "32768", "--kv", "f16", "--gpus", "0,1", "--drafting", "auto"],
+            "installer": {"family": "nemochonk", "quant": "NemoChonk-Nano-95B-A7B-Preview-Maya-L",
+                          "nemochonk_quant": "maya-l", "mtp": "builtin", "drafting": "auto"},
+        }
+        self.assertFalse(M.choices(cfg)["ablate"]["available"])
+        self.assertIn("no refusal direction", M.choices(cfg)["ablate"]["why"])
+        f = self.d / "NemoChonk-Nano-95B-A7B-Preview-refusal-direction.gguf"
+        f.write_bytes(b"GGUF")
+        cfg["ablate"] = {"file": str(f), "model": "NemoChonk-Nano-95B-A7B-Preview", "fitted_on": "Maya-L"}
+        self.assertTrue(M.choices(cfg)["ablate"]["available"])
+        cfg["args"] = M.ablate_args(cfg, list(cfg["args"]))
+        self.assertEqual(M.flag(cfg["args"], "--ablate"), str(f))
+        self.assertEqual(M.flag(cfg["args"], "--ablate-default"), "off")
+        on = M.apply(cfg, {"ablate": True})
+        self.assertTrue(on["ablate"]["default"])
+        self.assertTrue(M.settings_of(on)["ablate"])
+        self.assertEqual(M.flag(on["args"], "--ablate-default"), "off")
+        self.assertFalse(M.settings_of(M.apply(on, {"ablate": False}))["ablate"])
 
 
 if __name__ == "__main__":

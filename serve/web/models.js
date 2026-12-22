@@ -10,7 +10,7 @@ import {api, ctxfmt, esc, fmt, isPhone, modelName, relTime} from "./lib.js";
 import {S, confirmDialog, copyText, emit, toast} from "./state.js";
 import {estimateTokens, newChat} from "./chats.js";
 import {setSide, showView} from "./sidebar.js";
-import {GLM_KV_BYTES, QWEN4MOE_KV_BYTES, confirmContext, ctxHint, ctxStopsIn, loadCtxInfo} from "./server.js";
+import {GLM_KV_BYTES, NEMOCHONK_KV_BYTES, QWEN4MOE_KV_BYTES, confirmContext, ctxHint, ctxStopsIn, loadCtxInfo} from "./server.js";
 import {CtxSlider, Icon, ModelLogo, Seg, Switch, trapTab} from "./ui.js";
 
 // the page's own state (beside S: nothing else reads it but the model menu's count).  sheet: the model sheet open
@@ -62,10 +62,10 @@ const shownOf = (m) => m.shown || modelName(m.model);
 const titleOf = (m) => `${shownOf(m)} ${m.quant}`;
 const DRAFTS = {auto: "auto", mtp: "MTP", lookup: "lookup", dflash2: "DFlash2", dspark: "DSpark", dfly2: "DFly2", none: "off"};
 const size = (b) => (b >= 1e8 ? `${fmt(b / 1e9, b < 1e10 ? 1 : 0)} GB` : null);
-// (the families maya-qwen4moe runs: Qwen4-35B-A3B and Qwen3-Coder-Next)
-const isQ4Moe = (fam) => fam === "qwen4moe" || fam === "qwen3next";
-// where a model computes, as its card and Details say it: Qwen4-35B-A3B / Qwen3-Coder-Next's engine by its command
-// (qwen4moeBackend), the others by the setup's backend
+// (the families maya-qwen4moe runs: Qwen4-35B-A3B, Qwen3-Coder-Next and NemoChonk)
+const isQ4Moe = (fam) => fam === "qwen4moe" || fam === "qwen3next" || fam === "nemochonk";
+// where a model computes, as its card and Details say it: Qwen4-35B-A3B / Qwen3-Coder-Next / NemoChonk's engine by
+// its command (qwen4moeBackend), the others by the setup's backend
 export const backendOf = (m) => (isQ4Moe(m.family) ? qwen4moeBackend(m.command && m.command.args)
   : m.backend === "hip" ? "HIP" : m.backend === "intel" ? "Intel Arc (SYCL)" : m.backend === "metal" ? "Metal" : "CUDA");
 const setUpOn = (w) => {
@@ -370,8 +370,9 @@ function fieldsOf(m, d) {
       : glm && m.backend === "hip" ? "The setup does not build GLM's image encoder for AMD GPUs (HIP) yet: this model reads text only."
       : glm ? "This model was set up without its image encoder: the setup adds it." : "This pack has no vision tower."}>
     <${Switch} label="Images" on=${d.images} disabled=${!m.choices.images && !d.images} onChange=${(v) => setDraft({images: v})}/><//>`;
-  // (Qwen4-35B-A3B on the CPU: the GPUs are a setting for a build that carries their backend)
-  const gpuHint = isQ4Moe(m.family) && backendOf(m) === "CPU" ? `The GPUs a build that carries their backend will split the model across; none: the engine reads them from the config's --gpus. ${QWEN4MOE_CPU}`
+  // (Qwen4-35B-A3B / Qwen3-Coder-Next / NemoChonk on the CPU: the GPUs are a setting for a build that carries their backend)
+  const gpuHint = isQ4Moe(m.family) && backendOf(m) === "CPU"
+    ? `The GPUs a build that carries their backend will split the model across; none: the engine reads them from the config's --gpus. ${QWEN4MOE_CPU}`
     : "The engine splits the model across the GPUs picked. At least one.";
   const gpus = html`<${Row} label="GPUs" flag="gpu" changed=${ch("gpus")} hint=${gpuHint}
     below=${html`<div class="mdl-gpus">${(MS.data.gpus || []).map((g) => {
@@ -392,6 +393,7 @@ function fieldsOf(m, d) {
   if (m.family === "ling") return lingFields(m, d, s, ch, gpus);
   if (m.family === "qwen4moe") return qwen4moeFields(m, d, s, ch, gpus);
   if (m.family === "qwen3next") return qwen4moeFields(m, d, s, ch, gpus);
+  if (m.family === "nemochonk") return nemochonkFields(m, d, s, ch, gpus);
   if (glm) {
     const ec = AutoOr({label: "Expert cache", k: "expert_cache", d, dflt: 1200, unit: "experts", subLabel: "Experts in the first GPU's pool"});
     const pf = AutoOr({label: "Prompt chunk", k: "prefill", d, dflt: 8192, unit: "tokens", subLabel: "Tokens a prompt is read in at a time"});
@@ -708,7 +710,8 @@ function qwen4moeFields(m, d, s, ch, gpus) {
   const cpu = qwen4moeBackend(m.command && m.command.args) === "CPU";
   const q3n = m.family === "qwen3next";
   // (owner, 4 Dec 2026: int8 / Q8_0 rows are the default cache; F16 stays the option; Qwen3-Coder-Next defaults to F16)
-  const kb = {...(q3n ? {} : QWEN4MOE_KV_BYTES), ...(m.qwen4moe_kv_bytes || {})}, kv = d.kv === "f16" ? "f16" : "q8";
+  const kb = {...(q3n ? {} : QWEN4MOE_KV_BYTES), ...(m.qwen4moe_kv_bytes || {})};
+  const kv = d.kv === "custom" ? "custom" : d.kv === "f16" || (q3n && !d.kv) ? "f16" : "q8";
   const mtp = m.choices.draft.includes("mtp");
   const fit = ((m.qwen4moe_fit || {})[kv] || {})[String(d.context)];
   const draftHint = q3n
@@ -721,7 +724,7 @@ function qwen4moeFields(m, d, s, ch, gpus) {
   return [
     {label: "Model", rows: [
       contextRow(m, d, ch, cpu ? (kb.cpu ? {host: kb.cpu} : {}) : {vram: kb[kv]}, cpu ? [] : ["kv"]),
-      html`<${Row} label="Fit" hint=${fit && fit.mode_name
+      html`<${Row} label="Fit" hint=${kv === "custom" ? "No fit estimate for the custom cache in this configuration." : fit && fit.mode_name
         ? `Here the model runs ${fit.mode_name === "unified memory" ? "in unified memory" : "in " + fit.mode_name} mode: ${fit.speed}. It is never too big to offer - where the memory does not hold it, its experts are read from the drive, slower.`
         : "The memory this PC has at the context above; a quant is never refused as too big."}/>`,
       html`<${Row} label="Drafting" flag=${"--drafting " + qwen4moeDraftFlag(d.draft, m.family)} changed=${ch("draft")}
@@ -737,17 +740,55 @@ function qwen4moeFields(m, d, s, ch, gpus) {
         warn=${decimalList(d.reserve_gb) ? null : "A number of GB, a comma-separated list per GPU (0.5,1.0), or empty for the default."}>
         <${DecList} label="VRAM kept free" value=${d.reserve_gb} ph="default" unit="GB / GPU" on=${(v) => setDraft({reserve_gb: v})}/><//>`,
       html`<${Row} label="KV cache" flag="--kv" changed=${ch("kv")}
-        hint=${cpu ? (q3n
+        hint=${s.kv === "custom" ? "Choosing Q8 or F16 replaces the custom cache options in this configuration."
+          : cpu ? (q3n
             ? `The attention cache's format on a GPU: F16, its default, or Q8. The CPU backend keeps it in RAM at full precision (FP32) whatever this says.`
             : `The attention cache's format on a GPU: Q8, the default, or F16. The CPU backend keeps it in RAM at full precision (FP32, ${fmt(kb.cpu)} bytes a context token) whatever this says.`)
           : q3n ? `F16, the default: about ${fmt(kb.f16)} bytes a context token. Q8: about ${fmt(kb.q8)}, smaller, more VRAM left to the experts.`
           : `Q8, the default (int8 rows): about ${fmt(kb.q8)} bytes a context token. F16: about ${fmt(kb.f16)}, the sharper cache, more VRAM taken from the experts.`}>
-        <${Seg} label="KV cache" value=${kv} options=${[{id: "q8", label: "Q8"}, {id: "f16", label: "F16"}]} onChange=${(v) => setDraft({kv: v})}/><//>`]},
+        <${Seg} label="KV cache" value=${kv} options=${m.choices.kv.map((id) => ({id, label: id === "custom" ? "Custom" : id.toUpperCase()}))} onChange=${(v) => setDraft({kv: v})}/><//>`]},
     {label: "Speed", rows: [
       html`<${Row} label="Prompt chunk" flag="--prefill-chunk" changed=${ch("prefill_chunk")}
         hint="The prompt tokens one pass reads at most, from 16 to 65,536: larger reads long prompts faster, a stop waits for the pass. Empty: the engine's own, 512."
         warn=${whole(d.prefill_chunk) ? null : "A whole number, or empty."}>
         <${Num} label="Prompt chunk" value=${d.prefill_chunk} ph="512" unit="tokens" on=${(v) => setDraft({prefill_chunk: v})}/><//>`,
+      html`<${Row} label="CPU threads" flag="--cpu-threads" changed=${ch("cpu_threads")}
+        hint=${cpu ? "The threads that compute the model. Empty: the engine picks (one a physical core)." : "The threads that compute the experts VRAM does not hold. Empty: the engine picks (one a physical core)."}
+        warn=${whole(d.cpu_threads) ? null : "A whole number, or empty."}>
+        <${Num} label="CPU threads" value=${d.cpu_threads} ph="auto" unit="threads" on=${(v) => setDraft({cpu_threads: v})}/><//>`]},
+  ];
+}
+
+function nemochonkFields(m, d, s, ch, gpus) {
+  const cpu = qwen4moeBackend(m.command && m.command.args) === "CPU";
+  const kb = NEMOCHONK_KV_BYTES, kv = d.kv === "q8" ? "q8" : "f16";
+  const mtp = m.choices.draft.includes("mtp");
+  return [
+    {label: "Model", rows: [
+      contextRow(m, d, ch, cpu ? {host: kb.cpu} : {vram: kb[kv]}, cpu ? [] : ["kv"]),
+      html`<${Row} label="Drafting" flag=${"--drafting " + qwen4moeDraftFlag(d.draft)} changed=${ch("draft")}
+        hint=${mtp ? "The model's own MTP layer drafts tokens for the model to check: the same answers. Auto measures once on this PC whether drafting is faster, and keeps the faster. Off decodes token by token."
+            : "This model file has no MTP layer: it decodes token by token."}>
+        <${Seg} label="Drafting" value=${d.draft} options=${qwen4moeDraftOptions(m.choices, s.draft)} onChange=${(v) => setDraft({draft: v})}/><//>`,
+      html`<${Row} label="Images" flag="--mmproj" changed=${ch("images")}
+        hint=${m.choices.images ? "Reads pictures in chats using the vision projector (holds 0 MiB of VRAM between pictures). Off reads text only."
+          : "This model was set up without its vision projector (--mmproj): the setup adds it."}>
+        <${Switch} label="Images" on=${d.images} disabled=${!m.choices.images && !d.images} onChange=${(v) => setDraft({images: v})}/><//>`,
+      html`<${Row} label="Answers at once" hint="Coming soon: NemoChonk answers one request at a time for now."/>`]},
+    {label: "GPUs and memory", rows: [gpus,
+      html`<${Row} label="VRAM kept free" flag="--reserve-gb" changed=${ch("reserve_gb")}
+        hint=${"Per GPU, beyond the engine's plan: for the driver, the desktop and other programs. Empty: the engine's own." + (cpu ? ` ${QWEN4MOE_CPU}` : "")}
+        warn=${decimal(d.reserve_gb) ? null : "A number of GB, or empty for the default."}>
+        <${Dec} label="VRAM kept free" value=${d.reserve_gb} ph="default" unit="GB / GPU" on=${(v) => setDraft({reserve_gb: v})}/><//>`,
+      html`<${Row} label="KV cache" flag="--kv" changed=${ch("kv")}
+        hint=${cpu ? `The attention cache's format on a GPU: F16, the default, or Q8. The CPU backend keeps it in RAM at full precision (FP32, ${fmt(kb.cpu)} bytes a context token) whatever this says.`
+          : `F16, the default: about ${fmt(kb.f16)} bytes a context token. Q8 (int8 rows): about ${fmt(kb.q8)}, more VRAM left to the experts at long contexts.`}>
+        <${Seg} label="KV cache" value=${kv} options=${[{id: "f16", label: "F16"}, {id: "q8", label: "Q8"}]} onChange=${(v) => setDraft({kv: v})}/><//>`]},
+    {label: "Speed", rows: [
+      html`<${Row} label="Prompt chunk" flag="--prefill-chunk" changed=${ch("prefill_chunk")}
+        hint="The prompt tokens one pass reads at most, from 16 to 65,536: larger reads long prompts faster, a stop waits for the pass. Empty: the engine's own."
+        warn=${whole(d.prefill_chunk) ? null : "A whole number, or empty."}>
+        <${Num} label="Prompt chunk" value=${d.prefill_chunk} ph="auto" unit="tokens" on=${(v) => setDraft({prefill_chunk: v})}/><//>`,
       html`<${Row} label="CPU threads" flag="--cpu-threads" changed=${ch("cpu_threads")}
         hint=${cpu ? "The threads that compute the model. Empty: the engine picks (one a physical core)." : "The threads that compute the experts VRAM does not hold. Empty: the engine picks (one a physical core)."}
         warn=${whole(d.cpu_threads) ? null : "A whole number, or empty."}>
@@ -1223,8 +1264,8 @@ const isQwen4MoeRow = (c) => qwen4moeRow(c) || qwen3nextRow(c);
 // DeepSeek-V4.1-Flash-1214's rows (the catalog's section "deepseek-1214"): a heading of their own, Maya's Maya-XS
 // first (recommended), then unsloth's GGUFs - each with Maya's n-gram tables, drafter and vision tower
 const ds1214Row = (c) => c.section === "deepseek-1214";
-export const DS1214_DOWNLOADS = "The newer DeepSeek checkpoint. Maya's own Maya-XS and Maya-S first; unsloth's GGUFs below them, " +
-  "each with Maya's n-gram tables, drafter and vision tower.";
+export const DS1214_DOWNLOADS = "The newer DeepSeek checkpoint. Maya's own Maya-XS, Maya-S and Maya-M first; unsloth's GGUFs and LibertAIDAI's EXL3 quants below them, " +
+  "with Maya's n-gram tables, drafter and vision tower (GGUFs) or DeepSeek's 1214 Engram tables (EXL3).";
 export const DS1214_DOWNLOADS_SOON = "The newer DeepSeek checkpoint in unsloth's GGUFs, each with Maya's n-gram tables, " +
   "drafter and vision tower. Maya's own Maya-XS appears here, recommended, once it is published.";
 export const QWEN4MOE_DOWNLOADS = "FITQ and GGUF quants (including unsloth's and ISTA-DASLab's): the " +

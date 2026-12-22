@@ -157,9 +157,9 @@ export const PENALTIES = ["repetition_penalty", "frequency_penalty", "presence_p
 const THINK_LEVELS = {glm: ["none", "low", "high", "max"], deepseek: ["none", "low", "high", "max"],
                       minimax: ["none", "auto", "low", "medium", "high", "xhigh", "max"], qwen: ["none", "low", "medium", "xhigh"],
                       hy4: ["none", "high"], ik2: ["none", "low", "medium", "high", "max"], ling: ["none", "high"],
-                      qwen4: ["none", "low", "high", "max"], qwen3next: ["none"]};
+                      qwen4: ["none", "low", "high", "max"], qwen3next: ["none"], nemochonk: ["low", "high", "max"]};
 const THINK_DEFAULT = {glm: "max", deepseek: "high", minimax: "auto", qwen: "xhigh", hy4: "high", ik2: "high", ling: "high",
-                       qwen4: "high", qwen3next: "none"};   // (the run config's level wins: loadHealth)
+                       qwen4: "high", qwen3next: "none", nemochonk: "high"};   // (the run config's level wins: loadHealth)
 const LEVEL = {none: ["Off", "Answers right away"], auto: ["Auto", "It decides whether to think"], low: ["Low", "A short think"],
                medium: ["Medium", "A moderate think"], high: ["High", "Thinks it through"], xhigh: ["XHigh", "Thinks hard"],
                max: ["Max", "The most thorough, and the longest"]};
@@ -187,6 +187,9 @@ export const THINK_TITLES = {
           high: "Reasoning effort high (its default): thinks it through",
           max: "Reasoning effort xhigh: the most thorough, and the longest"},
   qwen3next: {none: "No thinking: Qwen3-Coder-Next answers directly (its template has no thinking mode)"},
+  nemochonk: {low: "Reasoning effort low: a short think",
+              high: "Reasoning effort high (its default): thinks it through",
+              max: "Reasoning effort max: the most thorough, and the longest"},
 };
 // Qwen4 (Qwen4-35B-A3B on maya-qwen4moe) by any of its names: the API's qwen4-35b-a3b, Qwen's and unsloth's names
 // (Qwen4-35B-A3B[-UD-Q4_K_XL], unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL), Maya's (the setup's qwen4-ud-q4_k_xl, the
@@ -201,7 +204,7 @@ export const isQwen3Next = (model) => QWEN3NEXT_RX.test(model || "");
 // the running model's family, its thinking levels (THINKING, LEVELS: live bindings) and their titles
 export const familyOf = (model = S.health.model) =>
   (/deepseek/i.test(model || "") ? "deepseek" : /minimax/i.test(model || "") ? "minimax"
-    : isQwen4(model) ? "qwen4" : isQwen3Next(model) ? "qwen3next"
+    : isQwen4(model) ? "qwen4" : isQwen3Next(model) ? "qwen3next" : /nemochonk/i.test(model || "") ? "nemochonk"
     : /cyber-frost|qwen/i.test(model || "") ? "qwen" : /hy4/i.test(model || "") ? "hy4"
     : /inkling/i.test(model || "") ? "ik2" : /^ling-/i.test(model || "") ? "ling" : "glm");
 export let THINKING = THINK_LEVELS.glm;

@@ -64,6 +64,10 @@ struct q4a_gdn {
     int32_t  gate_silu;     // 0: y = nw * sigmoid(z) (qwen4exp), 1: y = nw * silu(z) (qwen3next)
     int32_t  kh_div;        // 0: value head h reads key head h % Hk, 1: h / (Hv / Hk) (qwen3next)
     int32_t  ba_grouped;    // 0: ba rows [beta Hv | alpha Hv], 1: grouped by key head (qwen3next)
+    uint8_t  qkv_bf16;      // 1: qkv holds packed BF16 [T][ld_qkv] (fast prefill only)
+    uint8_t  z_bf16;        // 1: z holds packed BF16 [T][ld_z] (fast prefill only)
+    uint8_t  x_f16;         // 1: x holds packed FP16 [T][cd] (fast prefill WY TC only)
+    uint8_t  o_bf16;        // 1: o holds packed BF16 [T][vd] (fast prefill WY TC -> rot_a8 only)
 };
 
 // ---------------------------------------------------------------------------------------------------------------
