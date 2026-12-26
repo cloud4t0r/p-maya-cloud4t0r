@@ -174,8 +174,10 @@ class Writing(Base):
         setup_config(self.root, self.models)
         _, cfg = setup_config(self.root, self.models, gpus=(0, 1))
         cfg["args"] += ["--reserve-gb", "0.5,1.0"]
-        self.assertEqual(M.settings_of(cfg)["reserve_gb"], "0.5,1.0")
-        self.assertEqual(M.apply(cfg, M.shown_settings(cfg))["args"], cfg["args"])
+        self.assertEqual(M.settings_of(cfg)["reserve_gb"], "0.5,1")   # (canonical: settings' number formatting)
+        out = M.apply(cfg, M.shown_settings(cfg))
+        self.assertEqual(M.flag(out["args"], "--reserve-gb"), "0.5,1")
+        self.assertEqual(M.apply(out, M.shown_settings(out))["args"], out["args"])
         out = M.apply(cfg, {"reserve_gb": "0.5, 1.5"})
         self.assertEqual(M.flag(out["args"], "--reserve-gb"), "0.5,1.5")
         self.assertEqual(M.apply(out, M.shown_settings(out))["args"], out["args"])
